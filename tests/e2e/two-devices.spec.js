@@ -81,7 +81,9 @@ function fakeCloud(start = WED_2PM) {
 }
 
 async function device(browser, cloud, { days = {}, cfg = {} } = {}) {
-  const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+  const page = await (
+    await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' })
+  ).newPage();
   page.errors = [];
   page.on('pageerror', e => page.errors.push(String(e)));
   await page.clock.install({ time: cloud.now() });

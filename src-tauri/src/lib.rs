@@ -54,6 +54,7 @@ pub fn run() {
       shell::notify_update,
       shell::autostart_enabled,
       shell::autostart_set,
+      shell::open_startup_settings,
       shell::launched_at_boot,
       shell::set_tray_tooltip,
       store::is_store_app,

@@ -75,7 +75,8 @@ pub fn autostart_set(enabled: bool) -> Result<(), String> {
   let state = task.RequestEnableAsync().and_then(|op| op.join()).map_err(|e| e.to_string())?;
   match state {
     S::Enabled | S::EnabledByPolicy => Ok(()),
-    S::DisabledByUser => Err("Turn 5pm back on in Windows Settings › Apps › Startup.".into()),
+    // The page keys off this code to offer "Open Settings" (index-extras.js).
+    S::DisabledByUser => Err("disabled_by_user".into()),
     _ => Err("Windows didn't allow 5pm to open at login.".into()),
   }
 }

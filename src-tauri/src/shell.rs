@@ -189,6 +189,17 @@ pub fn set_tray_tooltip(app: AppHandle, text: String) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+// Windows Settings › Apps › Startup: the only place a person can turn 5pm's startup
+// task back on after switching it off there or in Task Manager.
+#[tauri::command]
+pub fn open_startup_settings(app: AppHandle) -> Result<(), String> {
+  use tauri_plugin_opener::OpenerExt;
+  app
+    .opener()
+    .open_url("ms-settings:startupapps", None::<&str>)
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn autostart_enabled(app: AppHandle) -> Result<bool, String> {
   use tauri_plugin_autostart::ManagerExt;

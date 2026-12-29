@@ -922,11 +922,24 @@ function bootMode() {
       input.checked = !wanted;
       paintMode();
       console.warn('[desktop] autostart change failed:', err);
-      showToast(
-        "Windows Didn't Allow This",
-        'error',
-        "This PC's settings stopped 5pm from changing whether it opens at sign-in."
-      );
+      // Switched off in Windows (Settings › Apps › Startup or Task Manager): Windows
+      // won't let an app turn itself back on, so send the person there.
+      if (String(err).includes('disabled_by_user'))
+        showToast(
+          'Turn It On in Windows',
+          'info',
+          'You switched 5pm off in Startup apps. Only Windows can turn it back on.',
+          {
+            label: 'Open Settings',
+            onClick: () => T.core.invoke('open_startup_settings').catch(() => {})
+          }
+        );
+      else
+        showToast(
+          "Windows Didn't Allow This",
+          'error',
+          "This PC's settings stopped 5pm from changing whether it opens at sign-in."
+        );
     });
   });
 })();

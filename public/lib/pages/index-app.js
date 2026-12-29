@@ -1,4 +1,4 @@
-const APP_VERSION = '1.2.36';
+const APP_VERSION = '1.2.37';
 localStorage.setItem('wh_ver', APP_VERSION);
 
 // ── HELPERS ─────────────────────────────────────────

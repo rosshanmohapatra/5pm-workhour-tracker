@@ -6,6 +6,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.2.37] - 2026-12-29
+
+### Changed
+
+- Daily Target Reached shows when your other device went quiet, and can end the day at its last check-in.
+- Windows app: Open at Login leads to Windows Settings when Windows has switched it off.
+
+### Fixed
+
+- Fixed ended sessions starting again on their own.
+- Fixed Half Day switching back to a full day.
+- Fixed a pause showing as the end of the day on other devices.
+- Fixed Update Login Time restarting the session.
+- Fixed Update Entry ignoring the times on a half day.
+- Fixed the wrong month in the Plan Your Week modal.
+
+### Security
+
+- Updated the development-only packages cross-spawn and minimatch.
+
+## [1.2.36] - 2026-11-22
+
+### Added
+
+- Weekend scenes: A calm scene for your weekend that follows the time of day.
+- Plan ahead: Mark a future day as Half Day, Leave or Holiday, with a note.
+- Another device: If the device running your session goes quiet, end it at its last check-in.
+
+### Fixed
+
+- Fixed future days asking for start and end times.
+
 ## [1.2.35] - 2026-11-22
 
 ### Added

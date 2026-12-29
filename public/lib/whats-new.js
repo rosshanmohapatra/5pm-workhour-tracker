@@ -7,6 +7,17 @@
 // bug fixes as "Fixed <problem>". No em dashes.
 window.WHATS_NEW = [
   {
+    version: '1.2.37',
+    improvements: [],
+    fixes: [
+      'Fixed ended sessions starting again on their own.',
+      'Fixed Half Day switching back to a full day.',
+      'Fixed a pause showing as the end of the day on other devices.',
+      'Fixed Update Login Time restarting the session.',
+      'Fixed Update Entry ignoring the times on a half day.'
+    ]
+  },
+  {
     version: '1.2.36',
     improvements: [
       {

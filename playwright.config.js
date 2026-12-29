@@ -12,8 +12,11 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,
+  timeout: 60_000, // WebKit with two devices in one test needs more than the default 30 s
   reporter: process.env.CI ? 'github' : 'list',
-  use: { baseURL: BASE_URL, trace: 'retain-on-failure' },
+  // No service worker: in WebKit its page's requests skip page.route(), so they would
+  // reach the real Supabase instead of the tests' own answers.
+  use: { baseURL: BASE_URL, trace: 'retain-on-failure', serviceWorkers: 'block' },
   // All three engines on CI (Linux). On this Windows PC Firefox won't launch and
   // WebKit lacks a system library, so local runs use Chromium unless ALL_BROWSERS=1.
   projects: [

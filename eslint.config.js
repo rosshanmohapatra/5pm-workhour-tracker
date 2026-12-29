@@ -41,11 +41,11 @@ module.exports = [
     rules: { 'no-undef': 'off', 'no-unused-vars': 'off', 'no-redeclare': 'off' }
   },
   {
-    files: ['scripts/**/*.js', 'api/**/*.js', 'tests/**/*.js', '*.config.js'],
+    files: ['scripts/**/*.js', 'api/**/*.{js,mjs}', 'tests/**/*.js', '*.config.js'],
     languageOptions: { ecmaVersion: 2024, sourceType: 'commonjs', globals: { ...globals.node } }
   },
   {
-    files: ['tests/e2e/**/*.js', 'playwright.config.js', 'api/**/*.js', 'public/lib/supabase.js'],
+    files: ['tests/e2e/**/*.js', 'playwright.config.js', 'api/**/*.{js,mjs}', 'public/lib/supabase.js'],
     languageOptions: { sourceType: 'module' }
   },
   prettier

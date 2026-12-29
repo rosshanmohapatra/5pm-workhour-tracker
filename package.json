@@ -31,8 +31,8 @@
     "prettier": "3.9.10"
   },
   "lint-staged": {
-    "*.{js,html,css,json,md,yml}": "prettier --write",
-    "*.js": "eslint"
+    "*.{js,mjs,html,css,json,md,yml}": "prettier --write",
+    "*.{js,mjs}": "eslint"
   },
   "overrides": {
     "@isaacs/nonrecursive-glob-match": "1.1.0",

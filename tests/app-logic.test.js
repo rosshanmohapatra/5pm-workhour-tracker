@@ -3910,3 +3910,19 @@ test('A day survives the trip to the cloud and back: paused, running, ended, aut
   assert.equal(other.autoHalf, undefined);
   assert.equal(other.todayTargetH, undefined);
 });
+
+test('Server files that load an ES-module-only package are .mjs', () => {
+  // Vercel turns api/*.js into CommonJS, which can't load such a package: the endpoint answers 500.
+  const root = path.join(__dirname, '..');
+  const wrong = [];
+  for (const file of fs.readdirSync(path.join(root, 'api')).filter(f => f.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(root, 'api', file), 'utf8');
+    for (const [, name] of src.matchAll(/from '((?:@[^/']+\/)?[^/'.]+)'/g)) {
+      const pkgFile = path.join(root, 'node_modules', name, 'package.json');
+      if (!fs.existsSync(pkgFile)) continue; // part of Node
+      const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
+      if (pkg.type === 'module' && !pkg.exports) wrong.push(`${file} loads ${name}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});

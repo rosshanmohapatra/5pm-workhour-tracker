@@ -18,7 +18,8 @@
 // Protected by a shared secret supplied by the caller.
 import { timingSafeEqual } from 'crypto';
 import { kv } from '@vercel/kv';
-import * as webpush from 'web-push'; // no default export since 4.0
+// .mjs, not .js: Vercel turns .js files into CommonJS, which can't load web-push 4.
+import * as webpush from 'web-push';
 
 // Constant-time comparison, so a wrong secret cannot be narrowed by timing the
 // response. Lengths are checked first because timingSafeEqual throws on buffers

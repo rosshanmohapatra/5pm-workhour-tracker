@@ -33,8 +33,11 @@ window._sbClient = window.supabase.createClient(
 // is still exchanging it — don't redirect yet; wait for the SIGNED_IN event.
 // Tell credential managers: do NOT proactively offer to fill credentials on this page.
 // Suppresses the "Sign in to vercel.app" bottom sheet on iOS for already-authenticated users.
+// It returns a promise that rejects where there is no credential manager (some
+// webviews, headless browsers): catch it, or it lands as an uncaught error (Sentry).
 if (navigator.credentials && navigator.credentials.preventSilentAccess) {
-  navigator.credentials.preventSilentAccess();
+  var _psa = navigator.credentials.preventSilentAccess();
+  if (_psa && _psa.catch) _psa.catch(function () {});
 }
 
 // Guard against stale localStorage from a DIFFERENT Supabase account on this

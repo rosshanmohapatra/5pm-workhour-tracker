@@ -285,6 +285,15 @@ function syncSandbox() {
     p2,
     short,
     todayKey: () => '2026-11-11',
+    // No session runs here (two-device sessions: tests/e2e/two-devices.spec.js).
+    loginDate: null,
+    autoStopped: false,
+    _sessionAccSecs: 0,
+    _claimAt: 0,
+    _claiming: () => false,
+    _setClaim() {},
+    _cloudEnded: () => false,
+    _staleRun: () => false,
     window: {
       crypto: { randomUUID: () => 'test' },
       _sbClient: { auth: { getSession: async () => ({ data: { session: { user: { id: 'u1' } } } }) }, from: builder }
@@ -1073,7 +1082,7 @@ test("Login picker: anchored to the field and starts on today's start", () => {
   assert.match(open, /parse\(typed \|\| \(targetInputId === 'tc-r7m2' && loginDate \? _dayStartDisplay\(\) : ''\)\)/);
   assert.match(open, /let left = _isLoginInput \? refRect\.left : refRect\.left \+ refRect\.width \/ 2 - mW \/ 2;/);
   // Both "corrected start" paths use the helper instead of keeping the hours fixed.
-  assert.equal((SRC.match(/_moveDayStart\((s|newLogin|parsed)\);/g) || []).length, 3);
+  assert.equal((SRC.match(/_moveDayStart\((s|newLogin|at)\);/g) || []).length, 3);
   assert.doesNotMatch(SRC, /_sessionAccSecs = Math\.max\(0, oldWorked - newCurrentSecs\)/);
 });
 
@@ -1105,6 +1114,7 @@ function weeklyEff({ today, logs, weeklyH = 45, dailyH = 9, buf = 2 }) {
       todayKey: () => today,
       dayLog: k => logs[k] || null,
       adjustedWeeklyTarget: () => weeklyH * 3600,
+      _dayTypeOf: k => logs[k]?.override || logs[k]?.futurePlan || null,
       Math
     },
     '_weeklyEffSecs'
@@ -1211,7 +1221,9 @@ test('Ending a session keeps its end time (the live-log rewrite waits)', () => {
   const ctx = {
     loginDate: new Date(),
     _sessionAccSecs: 0,
+    autoStopped: false,
     _dropStaleLive: () => false,
+    _canWriteLive: () => true,
     _writeLiveLog: () => {
       wrote++;
     }
@@ -1539,7 +1551,7 @@ test('Daily modals show today only: Started · Done at / Left at · Total (no we
   const HTML = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
   assert.match(
     HTML,
-    /<div class="am-k">Started<\/div><div class="am-v" id="dtrStart">—<\/div><\/div><div><div class="am-k">Done at<\/div><div class="am-v" id="dtrDoneAt">—<\/div><\/div><div><div class="am-k">Total<\/div><div class="am-v" id="dailyTargetHours">/
+    /<div class="am-k">Started<\/div><div class="am-v" id="dtrStart">—<\/div><\/div><div><div class="am-k" id="dtrDoneK">Done at<\/div><div class="am-v" id="dtrDoneAt">—<\/div><\/div><div><div class="am-k">Total<\/div><div class="am-v" id="dailyTargetHours">/
   );
   assert.match(
     HTML,
@@ -1548,7 +1560,7 @@ test('Daily modals show today only: Started · Done at / Left at · Total (no we
   assert.doesNotMatch(HTML, /This week<\/div><div class="am-v"/);
   assert.match(
     extract('function _openDayDone('),
-    /el\('dtrDoneAt'\)\.textContent = loginDate \? short\(_leaveAt\(effSecs\(\)\)\)/
+    /el\('dtrDoneAt'\)\.textContent = q \? short\(qAt\) : loginDate \? short\(_leaveAt\(effSecs\(\)\)\)/
   );
   assert.match(extract('function showCheckoutModal('), /el\('coTotal'\)\.textContent = durWorked\(workedSecs\);/);
 });
@@ -1665,7 +1677,7 @@ test('Store rating: try 1 at "Almost done", try 2 on the next open, never after 
 test('Modals: Start-early on a day with hours asks once; Leave early skips the summary', () => {
   assert.match(
     extract('function calculate('),
-    /if \(isOutsideShift\(p\) && !isSmallCorrection && !_todayEndedSecs\(\)\) \{ showOutsideShiftModal\(p\); return; \}/
+    /if \(isOutsideShift\(p\) && !_todayEndedSecs\(\)\) \{ showOutsideShiftModal\(p\); return; \}/
   );
   assert.match(
     extract('function openContinueWorkingModal('),
@@ -3095,8 +3107,7 @@ test('Day type menu: Half Day at once; Leave Office / Holiday need a note and no
     SRC,
     /const _TD_PLAN_LABELS = \{ fullday: 'Full Day', halfday: 'Half Day', leave: 'Leave Office', holiday: 'Holiday' \};/
   );
-  const apply = extract('function _tdApply(');
-  assert.match(apply, /else \{ u\.override = 'halfday'; u\.todayTargetH = cfg\(\)\.dailyH \/ 2; \}/);
+  assert.match(extract('function _tdApply('), /_withDayType\(dayLog\(tk\), type\)/);
   const save = extract('function _dtConfirmSave(');
   assert.match(save, /if \(!note \|\| _tdHasHours\(\)\) return;/, 'a note is required; never over logged hours');
   assert.match(save, /hoursWorked: 0, override: type, note,/);
@@ -3659,13 +3670,18 @@ test('Running elsewhere: the other device running today, by its latest check-in'
   const pick = load(extract('function _runnerFrom('), { Object, Date, isNaN }, '_runnerFrom');
   const map = {
     me: { n: 'Phone', run: '2026-11-23', s: '2026-11-23T12:00:00Z' },
-    pc: { n: 'Office PC', run: '2026-11-23', s: '2026-11-23T11:50:00Z' },
+    pc: { n: 'Office PC', run: '2026-11-23', s: '2026-11-23T11:50:00Z', a: 1 },
     old: { n: 'Laptop', run: '2026-11-22', s: '2026-11-23T11:59:00Z' },
     gone: { n: 'Tablet', run: '2026-11-23', s: '2026-11-23T11:58:00Z', r: '2026-11-23T08:00:00Z' }
   };
   const r = pick(map, 'me', '2026-11-23');
   assert.equal(r.name, 'Office PC');
   assert.equal(r.seen, Date.parse('2026-11-23T11:50:00Z'));
+  assert.equal(r.app, true); // the Windows app marks its check-ins
+  assert.equal(
+    pick({ x: { n: 'iPhone', run: '2026-11-23', s: '2026-11-23T11:00:00Z' } }, 'me', '2026-11-23').app,
+    false
+  );
   assert.equal(pick({}, 'me', '2026-11-23'), null);
   const ago = load(extract('function _elseAgo('), { Math, p2 }, '_elseAgo');
   assert.equal(ago(60e3), 'just now');
@@ -3752,4 +3768,145 @@ test("What's New: Explore 5pm sits in a bottom panel that never scrolls away (20
   assert.ok(HTML.includes('<div class="wn-foot">'));
   assert.ok(HTML.includes('#whatsNewOverlay .wn-body {') && HTML.includes('overflow: hidden !important;'));
   assert.match(SRC, /scroller: ov\.querySelector\('\.wn-body'\)/);
+});
+
+test('Update Login Time corrects a running session instead of restarting it (1.2.37)', () => {
+  const calc = extract('function calculate(');
+  assert.match(calc, /if \(loginDate\) \{/);
+  assert.match(calc, /if \(!exact && !raw\) return;/); // Enter on an empty field changes nothing
+  assert.match(calc, /_fixStartTime\(p\)/);
+  const fix = extract('function _fixStartTime(');
+  assert.match(fix, /_moveDayStart\(at\)/); // the hours move with the start
+  assert.match(fix, /sessionTag: 'edited'/);
+  assert.match(fix, /_syncNow\(\)/);
+});
+
+test('Other-device card: Keep Running and End always repaint, and it follows session changes (1.2.37)', () => {
+  const src = SRC;
+  assert.match(src, /_elseKey = null; \/\/ null = repaint next time/);
+  assert.doesNotMatch(src, /_elseKey = '';/);
+  assert.match(extract('function setCalcBtnState('), /_paintElsewhere\(\);/);
+  assert.match(src, /showToast\('Session Ended', 'success', `Today ended at \$\{short\(at\)\}\.`\)/);
+});
+
+test('One sheet, one decision: the card shows the status; the target sheet asks about a quiet device (#75)', () => {
+  const HTML = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
+  const paint = extract('function _paintElsewhere(');
+  assert.match(paint, /const sheetUp = !!el\('dailyTargetReachedOverlay'\)\?\.classList\.contains\('open'\);/);
+  assert.match(paint, /const ask = quiet && _elseKept !== String\(_else\.seen\) && !sheetUp;/);
+  assert.match(paint, /went quiet at \$\{at\}/);
+  const done = extract('function _openDayDone(');
+  assert.match(done, /const q = _elseQuiet\(\)/);
+  assert.match(done, /'Last check-in'/);
+  assert.match(done, /`End at \$\{short\(qAt\)\}`/);
+  assert.ok(HTML.includes('id="dtrQuiet" hidden') && HTML.includes('id="dtrDoneK"'));
+  assert.ok(HTML.includes('.re-line.quiet {'));
+  // Both End buttons take the same path; Keep working stops the card from asking again.
+  assert.match(SRC, /function _endAtCheckIn\(\)/);
+  assert.match(SRC, /dataset\.quiet === '1' && _else\) _elseKept = String\(_else\.seen\)/);
+});
+
+test('Only the Windows app can go quiet; a phone running the session is just a status (#76)', () => {
+  const q = load(
+    extract('function _elseQuiet('),
+    {
+      loginDate: new Date(),
+      autoStopped: false,
+      _runHere: () => false,
+      _QUIET_MS: 15 * 60 * 1000,
+      Date,
+      get _else() {
+        return ctx.e;
+      }
+    },
+    '_elseQuiet'
+  );
+  const ctx = { e: { name: 'Work PC', seen: Date.now() - 20 * 60e3, app: true } };
+  assert.ok(q()); // the Windows app, silent for 20 min
+  ctx.e = { name: 'iPhone', seen: Date.now() - 20 * 60e3, app: false };
+  assert.equal(q(), null); // a locked phone never "goes quiet"
+  assert.match(extract('function _paintElsewhere('), /`Started on \$\{_else\.name\} · last seen \$\{at\}`/);
+  assert.match(SRC, /if \(window\.__TAURI__\) me\.a = 1;/);
+});
+
+test('A relaunch keeps the device check-in marks (running today, Windows app) (#76)', () => {
+  const reg = extract('  async register(');
+  assert.match(reg, /\.\.\.\(mine\?\.run \? \{ run: mine\.run \} : \{\}\)/);
+  assert.match(reg, /\.\.\.\(window\.__TAURI__ \? \{ a: 1 \} : \{\}\)/);
+});
+
+test('Update Entry: "Left at" is the first time after Started; bare "12:20" after a 3:20 PM start is 12:20 AM (1.2.37)', () => {
+  const endAt = load(extract('function _deEndAt('), { Date }, '_deEndAt');
+  const at = (h, m, day = 23) => new Date(2026, 10, day, h, m);
+  const hrs = (s, e) => Math.round(((e - s) / 36e5) * 100) / 100;
+  const s = at(15, 20);
+  // Typed "12:20" (read as noon): the first 12:20 after 3:20 PM is 12:20 AM → 9h, not 21h.
+  assert.equal(hrs(s, endAt(s, at(12, 20), '12:20', false)), 9);
+  // "6:00" after a 9:00 AM start means 6:00 PM.
+  assert.equal(hrs(at(9, 0), endAt(at(9, 0), at(6, 0), '6:00', false)), 9);
+  // AM/PM you typed is kept, even when it makes a long day.
+  assert.equal(hrs(s, endAt(s, at(12, 20), '12:20 PM', false)), 21);
+  // 24-hour mode: "12:20" is noon, as typed.
+  assert.equal(hrs(s, endAt(s, at(12, 20), '12:20', true)), 21);
+  // A normal same-day end stays as it is.
+  assert.equal(hrs(at(9, 0), endAt(at(9, 0), at(18, 30), '6:30 PM', false)), 9.5);
+  assert.match(extract('function saveDayEditModal('), /const eAdj = _deEndAt\(s, e, el\('deEnd'\)\.value/);
+});
+
+// ── 1.2.37: the day type and the session state survive a sync ──────────────
+test('Half Day: half the daily hours, worked out from the type (not a number kept on one device)', () => {
+  const eff = log =>
+    load(
+      extract('function effSecs('),
+      { todayKey: () => 'T', dayLog: () => log, cfg: () => ({ dailyH: 9 }), _weeklyEffSecs: () => 11 * 3600 },
+      'effSecs'
+    )() / 3600;
+  assert.equal(eff({ override: 'halfday' }), 4.5, 'exactly what the cloud sends back');
+  assert.equal(eff({ override: 'halfday', autoHalf: true }), 11, 'marked by ending early: the target stays');
+  assert.equal(eff({ override: null, todayTargetH: 6 }), 6, 'a target set for today still wins');
+  assert.equal(eff(null), 11);
+});
+
+test('Changing the day type clears the old target and the plan made ahead', () => {
+  const f = load(extract('function _withDayType('), {}, '_withDayType');
+  const full = f({ override: 'halfday', todayTargetH: 4.5, futurePlan: 'halfday', futureReason: 'Dentist' }, 'fullday');
+  assert.equal(full.override, undefined);
+  assert.equal(full.todayTargetH, undefined);
+  assert.equal(full.futurePlan, undefined, 'or the next launch turns it back to Half Day');
+  assert.equal(full.note, 'Dentist');
+  assert.equal(f({ loginTime: '9:0:0' }, 'halfday').override, 'halfday');
+});
+
+test('A day survives the trip to the cloud and back: paused, running, ended, auto-stopped', () => {
+  const { SbSync } = syncSandbox();
+  const dk = '2026-11-11';
+  const back = e => SbSync._fromRow({ ...SbSync._toRow('u1', dk, e), updated_at: 'now' }, e);
+  const pausedAt = new Date(2026, 10, 11, 14, 30, 5).toISOString();
+  const start = { loginTime: '9:0:0', loginDisplay: '09:00 AM', hoursWorked: 4, sessionTag: 'realtime' };
+  const paused = { ...start, pausedAt, sessionDate: dk, checkoutDisplay: '02:30 PM' };
+  assert.equal(SbSync._toRow('u1', dk, paused).status, 'paused');
+  assert.equal(SbSync._toRow('u1', dk, paused).logout_time, pausedAt, 'the real moment, not start + hours');
+  assert.equal(back(paused).checkoutTime, undefined, 'a pause is not an end');
+  assert.equal(back(paused).pausedAt, pausedAt);
+  assert.equal(back(paused).sessionDate, dk);
+  assert.equal(SbSync._toRow('u1', dk, start).status, 'active');
+  const ended = {
+    ...start,
+    checkoutTime: '17:00:00',
+    checkoutDisplay: '05:00 PM',
+    override: 'halfday',
+    autoHalf: true
+  };
+  assert.equal(SbSync._toRow('u1', dk, ended).status, 'completed');
+  assert.equal(back(ended).checkoutTime, '17:00:00');
+  assert.equal(back(ended).autoHalf, true);
+  const auto = { ...ended, autostopped: true, sessionTag: 'autostopped' };
+  assert.equal(back(auto).autostopped, true, 'the "when did you leave?" sheet still comes up');
+  // A type changed on another device drops what belonged to the old one.
+  const other = SbSync._fromRow(
+    { ...SbSync._toRow('u1', dk, start), updated_at: 'now' },
+    { ...ended, todayTargetH: 4.5 }
+  );
+  assert.equal(other.autoHalf, undefined);
+  assert.equal(other.todayTargetH, undefined);
 });

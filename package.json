@@ -1,6 +1,6 @@
 {
   "name": "5pm-work-tracker",
-  "version": "1.2.36",
+  "version": "1.2.37",
   "description": "Work hour tracker with Web Push notifications",
   "private": true,
   "engines": {
@@ -36,6 +36,8 @@
     "*.js": "eslint"
   },
   "overrides": {
-    "minimatch@<11": "11.0.5"
+    "@isaacs/nonrecursive-glob-match": "1.1.0",
+    "cross-spawn": "7.1.2",
+    "minimatch": "11.0.13"
   }
 }

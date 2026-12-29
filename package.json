@@ -35,6 +35,8 @@
     "*.js": "eslint"
   },
   "overrides": {
-    "minimatch@<11": "11.0.5"
+    "@isaacs/nonrecursive-glob-match": "1.1.0",
+    "cross-spawn": "7.1.2",
+    "minimatch": "11.0.13"
   }
 }

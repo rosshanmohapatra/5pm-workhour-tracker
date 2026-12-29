@@ -345,22 +345,30 @@ function adjustedWeeklyTarget(wk) {
   const c = cfg();
   let deduct = 0;
   for (const d of wk) {
-    const l = dayLog(d.key);
-    if (!l?.override) continue;
-    if (l.override === 'holiday' || l.override === 'leave') {
+    const ov = _dayTypeOf(d.key);
+    if (ov === 'holiday' || ov === 'leave') {
       deduct += c.dailyH * 3600; // full day removed
-    } else if (l.override === 'halfday') {
+    } else if (ov === 'halfday') {
       deduct += (c.dailyH * 3600) / 2; // half day removed
     }
   }
   return Math.max(0, c.weeklyH * 3600 - deduct);
 }
+// A day's type: what's confirmed on it, or for a day still to come, what's planned.
+function _dayTypeOf(dk) {
+  const l = dayLog(dk);
+  return l?.override || (dk > todayKey() ? l?.futurePlan : null) || null;
+}
 
 function effSecs() {
-  // Per-day override — set from the Target chip on the Today card (or Half Day)
+  // Per-day override — set from the Target chip on the Today card
   const _tk = todayKey(),
     _log = dayLog(_tk) || {};
   if (_log.todayTargetH != null) return _log.todayTargetH * 3600;
+  // Half Day: worked out from the day type, which syncs. It used to be stored as a
+  // number on this device only, so the first sync put the full target back.
+  // autoHalf = marked by ending early, not chosen: the target stays what it was.
+  if (_log.override === 'halfday' && !_log.autoHalf) return cfg().dailyH * 1800;
   return _weeklyEffSecs();
 }
 
@@ -387,7 +395,7 @@ function _weeklyEffSecs() {
       if (l?.hoursWorked != null) before += l.hoursWorked * 3600;
     } else if (d.key !== tk) {
       // Future days: only count as remaining if not a full override (holiday/leave)
-      const ov = l?.override;
+      const ov = _dayTypeOf(d.key);
       if (ov !== 'holiday' && ov !== 'leave') rem++;
     }
   }
@@ -943,12 +951,19 @@ function checkout(at) {
   if (totalSecs >= targetSecs && now.getHours() < 16 && cfg().notifOn && Notification.permission === 'granted') {
     _fireNotif('earlyLeave');
   }
+  // After a pause, the day keeps its first start (the resume time used to replace it).
+  const _firstStart =
+    _sessionAccSecs > 0 && ex.loginTime
+      ? ex.loginTime
+      : `${loginDate.getHours()}:${loginDate.getMinutes()}:${loginDate.getSeconds()}`;
   // Priority push — bypass dirty queue so other devices see the session end immediately.
   // Fire-and-forget: if it fails, _markDirty ensures a retry via the normal queue.
   {
     const _pk = tk;
     const _pe_snap = {
       ...ex,
+      loginTime: _firstStart,
+      pausedAt: undefined,
       checkoutTime: `${p2(now.getHours())}:${p2(now.getMinutes())}:${p2(now.getSeconds())}`,
       checkoutDisplay: short(now),
       hoursWorked: (_sessionAccSecs + sessionSecs) / 3600,
@@ -963,15 +978,22 @@ function checkout(at) {
   _sessionEnding = true;
   saveDayLogAndSync(tk, {
     ...ex,
-    loginTime: `${loginDate.getHours()}:${loginDate.getMinutes()}:${loginDate.getSeconds()}`,
+    loginTime: _firstStart,
     loginDisplay: ex.loginDisplay || short(loginDate),
+    pausedAt: undefined,
     checkoutTime: `${p2(now.getHours())}:${p2(now.getMinutes())}:${p2(now.getSeconds())}`,
     checkoutDisplay: short(now),
     hoursWorked: totalSecs / 3600,
     lastUpdated: now.toISOString(),
+    endPending: true, // until the cloud has this end (pushDay clears it)
     sessionTag: ex.sessionTag || 'realtime'
   });
   _sessionEnding = false;
+  // The session is over now, not when the summary sheet closes: closing 5pm with the
+  // sheet still open used to bring the session back on the next launch.
+  Store.clearSession();
+  _stopCheckpoint();
+  _releaseRun();
   persist();
   // Daily Report only when Recommend Timings is ON — rec-off users see the
   // Daily Target Reached modal instead (which already has the key info).
@@ -1032,8 +1054,11 @@ function endSession() {
     loginTime: ex.loginTime || `${loginDate.getHours()}:${loginDate.getMinutes()}:${loginDate.getSeconds()}`,
     loginDisplay: ex.loginDisplay || short(loginDate),
     checkoutDisplay: short(now),
+    checkoutTime: undefined, // a pause, not an end
+    pausedAt: now.toISOString(), // the exact moment, for the cloud and other devices
     hoursWorked: _sessionAccSecs / 3600,
     lastUpdated: now.toISOString(),
+    endPending: true,
     sessionTag: ex.sessionTag || 'realtime',
     sessionDate: tk
   };
@@ -1055,6 +1080,7 @@ function endSession() {
     });
   }
   Store.clearSession();
+  _releaseRun();
   loginDate = null;
   autoStopped = false;
   setCalcBtnState('start');
@@ -1112,7 +1138,34 @@ function _clockNow() {
   return _tzNow((cfg().tzName || '').trim(), nowTz());
 }
 
+// 5pm left open past midnight: start the new day the way a fresh launch does. The
+// card stayed on yesterday, and today's planned Half Day / Leave / Holiday (and a
+// clean start without yesterday's paused hours) waited for a restart.
+let _dayShown = dateKey(new Date());
+function _newDayCheck() {
+  const real = dateKey(new Date());
+  if (_devDateOverride || real === _dayShown) return;
+  _dayShown = real;
+  if (!_dropStaleLive() && !loginDate) {
+    _sessionAccSecs = 0;
+    _sessionCheckoutTime = null;
+    autoStopped = false;
+    wasDone = false;
+    notifSent = false;
+    Store.clearSession();
+    setCalcBtnState('start');
+    el('shiftActiveLabel').textContent = '—';
+    el('autostopBanner').classList.remove('show');
+  }
+  _promotePlan();
+  _dtConfirmClose();
+  selectDay(todayKey());
+  _queueWkRebuild();
+  _refreshFromCloud(true);
+}
+
 function tickHeader() {
+  _newDayCheck();
   _paintTodayHead();
   if (el('futureTip')?.classList.contains('show')) _syncFutureTip();
 }
@@ -2322,19 +2375,43 @@ function _tdToggle(event) {
   el('rcInfoBtn').setAttribute('aria-expanded', 'true');
   menu.querySelector('.ac-mi:not([disabled])')?.focus();
 }
+// Today's log as a Full Day or a Half Day (effSecs works the target out from the type).
+// The plan made ahead goes too: left behind, it turned the day back at the next launch.
+function _withDayType(log, type) {
+  const { override: _o, autoHalf: _a, todayTargetH: _t, futurePlan: _p, futureReason, ...u } = log || {};
+  if (type === 'halfday') u.override = 'halfday';
+  if (futureReason && !u.note) u.note = futureReason;
+  u.lastUpdated = new Date().toISOString();
+  return u;
+}
+// A plan made ahead for today becomes today's type, once. Hours that were filled in
+// before the day began (Plan Your Week used to credit a half day early) aren't real.
+function _promotePlan() {
+  const tk = todayKey(),
+    l = dayLog(tk);
+  if (!l) return l;
+  const planned = SbSync._OVERRIDES.has(l.futurePlan);
+  const early =
+    !l.loginTime && l.hoursWorked > 0 && !!l.lastUpdated && dateKey(new Date(l.lastUpdated)) < tk && !_devDateOverride;
+  if (!planned && !early) return l;
+  const u = { ...l };
+  if (planned) {
+    if (!u.override) {
+      u.override = u.futurePlan;
+      if (u.futureReason && !u.note) u.note = u.futureReason;
+    }
+    delete u.futurePlan;
+    delete u.futureReason;
+  }
+  if (early) u.hoursWorked = 0;
+  saveDayLog(tk, u);
+  return u;
+}
 // Full Day / Half Day apply at once. Leaving a day off for Full Day / Half Day clears it too.
 function _tdApply(type) {
-  const tk = todayKey(),
-    u = { ...(dayLog(tk) || {}) };
-  if (type === 'fullday') {
-    delete u.override;
-    delete u.todayTargetH;
-  } else {
-    u.override = 'halfday';
-    u.todayTargetH = cfg().dailyH / 2;
-  }
-  u.lastUpdated = new Date().toISOString();
-  saveDayLogAndSync(tk, u);
+  const tk = todayKey();
+  saveDayLogAndSync(tk, _withDayType(dayLog(tk), type));
+  if (loginDate) scheduleNotifications(loginDate.toISOString()); // alerts follow the new target
   _tdSyncPlan();
   selectDay(tk);
   showToast(
@@ -2402,7 +2479,7 @@ function _dtConfirmSave() {
     note = el('dtcNote').value.trim();
   if (!note || _tdHasHours()) return;
   const tk = todayKey(),
-    ex = dayLog(tk) || {};
+    ex = _withDayType(dayLog(tk), 'fullday'); // drops the old type and any plan made ahead
   _setNoteDirty(tk);
   saveDayLogAndSync(tk, {
     ...ex,
@@ -2619,24 +2696,31 @@ function saveInTimeEdit() {
     return;
   }
   inp.style.borderColor = '';
-  // The corrected start moves the hours with it (see _moveDayStart).
-  const now = new Date();
-  _moveDayStart(parsed);
-  // Save to day log with Edited tag
+  const wrap = el('inTimeEditWrap');
+  if (wrap) wrap.classList.remove('open');
+  _fixStartTime(parsed);
+}
+// Corrects the start of the session that's running: the hours move with it (see
+// _moveDayStart), the day is saved as edited and synced. Used by Update Login Time
+// (typed, or picked on the wheel) while a session runs, never to start a new one.
+function _fixStartTime(at) {
+  if (!loginDate || !at || isNaN(at)) return false;
+  _moveDayStart(at);
   const tk = todayKey(),
     ex = dayLog(tk) || {};
   saveDayLog(tk, {
     ...ex,
-    loginTime: `${parsed.getHours()}:${parsed.getMinutes()}:${parsed.getSeconds()}`,
-    loginDisplay: short(parsed),
+    loginTime: `${at.getHours()}:${at.getMinutes()}:${at.getSeconds()}`,
+    loginDisplay: short(at),
     sessionTag: 'edited',
-    lastUpdated: now.toISOString()
+    lastUpdated: new Date().toISOString()
   });
-  el('shiftActiveLabel').textContent = `Started at ${short(parsed)}`;
+  el('shiftActiveLabel').textContent = `Started at ${short(at)}`;
   persistSession();
-  const wrap = el('inTimeEditWrap');
-  if (wrap) wrap.classList.remove('open');
+  _tpSegClear();
   render();
+  _syncNow();
+  return true;
 }
 
 function saveOutTargetEdit() {
@@ -5787,10 +5871,13 @@ function doAutoStop() {
     ...ex,
     loginTime: ex.loginTime || `${loginDate.getHours()}:${loginDate.getMinutes()}:${loginDate.getSeconds()}`,
     loginDisplay: ex.loginDisplay || short(loginDate),
+    pausedAt: undefined,
+    checkoutTime: `${p2(now.getHours())}:${p2(now.getMinutes())}:${p2(now.getSeconds())}`,
     checkoutDisplay: short(now),
     hoursWorked: worked / 3600,
     autostopped: true,
     lastUpdated: now.toISOString(),
+    endPending: true,
     sessionTag: 'autostopped'
   });
   _sessionEnding = false;
@@ -5800,6 +5887,7 @@ function doAutoStop() {
   // accumulated total and double-count the day.
   _sessionAccSecs = worked;
   Store.clearSession();
+  _releaseRun();
   loginDate = null;
   setCalcBtnState('ended');
   el('shiftInputRow').classList.remove('active-state');
@@ -5943,13 +6031,30 @@ function _dayStartDisplay() {
 // idle-sync timer, so it goes up with the 10-minute checkpoint and the
 // hide/close flushes, as it did when it was written every second.
 let _liveLogSavedAt = 0;
+// Only the device that runs the session saves it. A device that just shows it used to
+// save it too, every 30 s, and its "still running" copy undid an End made elsewhere.
+// It does save once when you change something about today on it (that day is unsent).
+// _liveHoldUntil: after a launch or a sleep, nothing is saved until the cloud has been
+// asked whether the session ended meanwhile (20 s at most, so offline still saves).
+let _liveHoldUntil = Date.now() + 20000;
+let _lastTickAt = 0;
+function _canWriteLive() {
+  if (Date.now() < _liveHoldUntil) return false;
+  return DEV_SAMPLE || _runHere() || _dirtyDays.has(todayKey());
+}
 function _writeLiveLog(snapshot, worked) {
   // A running session has no end yet: drop any end time left by an earlier
   // pause. Kept, it read as "ended on another device" on the next refresh
   // (a relaunch after an update, a tab switch) and stopped the session.
   const now = new Date(),
     tk = todayKey();
-  const { checkoutDisplay: _oldEnd, checkoutTime: _oldEndTime, ...ex } = dayLog(tk) || {};
+  const {
+    checkoutDisplay: _oldEnd,
+    checkoutTime: _oldEndTime,
+    pausedAt: _oldPause,
+    endPending: _oldPending,
+    ...ex
+  } = dayLog(tk) || {};
   // After a resume, keep the day's first start; only a fresh day takes this segment's.
   const keepStart = _sessionAccSecs > 0 && ex.loginDisplay;
   Store.setDay(tk, {
@@ -6046,8 +6151,8 @@ function _closeStaleDays() {
 // auto-stopped flag the instant they were saved (bug in 1.2.29 and earlier).
 let _sessionEnding = false;
 function _flushLiveLog() {
-  if (_sessionEnding) return;
-  if (loginDate && !_dropStaleLive())
+  if (_sessionEnding || autoStopped) return;
+  if (loginDate && !_dropStaleLive() && _canWriteLive())
     _writeLiveLog(loginDate, Math.max(0, Math.floor((Date.now() - loginDate) / 1000)) + _sessionAccSecs);
 }
 
@@ -6057,6 +6162,14 @@ function render() {
   if (_dropStaleLive()) {
     _refreshFromCloud(true);
     return;
+  }
+  // No tick for a while: this device slept, or the phone put 5pm away. Ask the cloud
+  // before saving anything, in case the session was ended somewhere else meanwhile.
+  const _gap = _lastTickAt ? Date.now() - _lastTickAt : 0;
+  _lastTickAt = Date.now();
+  if (_gap > 90000 && !DEV_SAMPLE) {
+    _liveHoldUntil = Date.now() + 20000;
+    if (Date.now() - _lastPullAt > 5000) _refreshFromCloud(true); // coming back may have asked already
   }
   _tdSyncPlan();
   _hideSkeleton();
@@ -6086,7 +6199,7 @@ function render() {
   el('autostopBanner').classList.remove('show');
   // ── Auto-stop check ──
   const autoStopAt = _autoStopAtSecs();
-  if (!autoStopped && worked >= autoStopAt) {
+  if (!autoStopped && worked >= autoStopAt && Date.now() >= _liveHoldUntil) {
     doAutoStop();
     return;
   }
@@ -6216,7 +6329,8 @@ function render() {
   // Split button stays in its current running/ended state — End Session is in the dropdown
   // Guard: never show the target modal for an auto-stopped session — the ASR modal
   // already handles it, and render() is still called while loginDate is set for display.
-  if (isDone && !wasDone && !autoStopped && !_dtrSeen(todayKey())) {
+  // (Not while waiting for the cloud after a launch or a sleep: the day may be over.)
+  if (isDone && !wasDone && !autoStopped && !_dtrSeen(todayKey()) && Date.now() >= _liveHoldUntil) {
     wasDone = true;
     _dtrMarkSeen(todayKey());
     // When Recommend Timings is OFF, pause the session and show the target modal.
@@ -6241,7 +6355,7 @@ function render() {
 
   // Saved every 30s, not every second (the screen still ticks from
   // loginDate); at once if the target-reached pause just stopped the clock.
-  if (!loginDate || now - _liveLogSavedAt >= 30000) _writeLiveLog(_loginSnapshot, worked);
+  if ((!loginDate || now - _liveLogSavedAt >= 30000) && _canWriteLive()) _writeLiveLog(_loginSnapshot, worked);
 
   // Update day-selector dots live (week card is in analytics)
 }
@@ -6698,7 +6812,7 @@ var _beatAt = 0,
   _else = null,
   _elseAt = 0,
   _elseKept = '',
-  _elseKey = '';
+  _elseKey = null; // null = repaint next time (an empty key means "hidden")
 function _runHere() {
   try {
     return localStorage.getItem(_RUN_KEY) === todayKey();
@@ -6707,14 +6821,51 @@ function _runHere() {
   }
 }
 // Called when a session is started or resumed on this device (not when it's picked up from another one).
+// Starting or continuing is the one thing that may reopen a day that was ended, so the
+// next save takes over from any end in the cloud. Kept across a restart (started offline,
+// closed, opened again), and cleared once that save has landed or the session is over.
+var _CLAIM_KEY = 'wh_claim_run',
+  _claimAt = 0, // the server's time of this device's last save of today
+  _noRunner = 0;
+function _claiming() {
+  try {
+    return localStorage.getItem(_CLAIM_KEY) === todayKey();
+  } catch {
+    return false;
+  }
+}
+function _setClaim(on) {
+  try {
+    if (on) localStorage.setItem(_CLAIM_KEY, todayKey());
+    else localStorage.removeItem(_CLAIM_KEY);
+  } catch {
+    /* private mode */
+  }
+}
 function _markRunHere() {
+  _setClaim(true);
+  _liveHoldUntil = 0;
+  _lastTickAt = 0;
+  _adoptRun();
+}
+function _adoptRun() {
   try {
     localStorage.setItem(_RUN_KEY, todayKey());
   } catch {
     /* private mode: this device just won't check in */
   }
+  _noRunner = 0;
   _beatAt = 0;
   _runBeat();
+}
+// The session is over: this device no longer runs it.
+function _releaseRun() {
+  _setClaim(false);
+  try {
+    localStorage.removeItem(_RUN_KEY);
+  } catch {
+    /* private mode */
+  }
 }
 function _runBeat() {
   if (DEV_SAMPLE || !navigator.onLine) return;
@@ -6737,7 +6888,7 @@ function _runnerFrom(map, me, tk) {
   for (const [id, d] of Object.entries(map || {})) {
     if (id === me || !d || d.r || d.run !== tk || !d.s) continue;
     const t = Date.parse(d.s);
-    if (!isNaN(t) && (!best || t > best.seen)) best = { name: d.n || 'Another device', seen: t };
+    if (!isNaN(t) && (!best || t > best.seen)) best = { name: d.n || 'Another device', seen: t, app: d.a === 1 };
   }
   return best;
 }
@@ -6754,35 +6905,70 @@ async function _elsePoll(force) {
   try {
     const { map } = await Devices._read();
     _else = _runnerFrom(map, _deviceId(), todayKey());
+    // Nobody has checked in for this session three times in a row (its device was signed
+    // out, or runs an old version): save it from here, so its hours keep up.
+    _noRunner = _else ? 0 : _noRunner + 1;
+    if (_noRunner >= 3 && loginDate && !autoStopped) _adoptRun();
   } catch {
     /* keep the last answer */
   }
   _paintElsewhere();
 }
-var _RE_PC =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/></svg>';
 var _RE_OFF =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>';
+// End today at the quiet device's last check-in (the card's or the sheet's End at ...).
+function _endAtCheckIn() {
+  if (!_else) return;
+  const at = new Date(_else.seen);
+  _else = null;
+  checkout(at); // the normal End, at the last check-in
+  showToast('Session Ended', 'success', `Today ended at ${short(at)}.`);
+}
+// The other device, once it has gone quiet (no check-in for 15 min) while today's
+// session still runs; null otherwise.
+function _elseQuiet() {
+  const show = !!loginDate && !autoStopped && !_runHere() && !!_else;
+  // Only the Windows app can go quiet (#76): a phone stops checking in when it's locked.
+  return show && _else.app && Date.now() - _else.seen >= _QUIET_MS ? _else : null;
+}
 // Runs with every render; touches the page only when what it says changes.
+// One sheet, one decision (#75, approved 2026-11-23): the card always says where the
+// session is; it asks (Keep Running / End at ...) only while no sheet is up. While
+// Daily Target Reached is open, that sheet asks and the card shows just the status.
 function _paintElsewhere() {
   const slot = el('reSlot'),
     box = el('reBox');
   if (!slot || !box) return;
   const show = !!loginDate && !autoStopped && !_runHere() && !!_else;
-  const quiet = show && Date.now() - _else.seen >= _QUIET_MS && _elseKept !== String(_else.seen);
-  const key = !show ? '' : quiet ? `q${_else.seen}` : `l${_else.name}|${_elseAgo(Date.now() - _else.seen)}`;
+  const quiet = !!_elseQuiet();
+  const sheetUp = !!el('dailyTargetReachedOverlay')?.classList.contains('open');
+  const ask = quiet && _elseKept !== String(_else.seen) && !sheetUp;
+  const key = !show
+    ? ''
+    : ask
+      ? `q${_else.seen}`
+      : quiet
+        ? `s${_else.seen}`
+        : _else.app
+          ? `l${_else.name}|${_elseAgo(Date.now() - _else.seen)}`
+          : `p${_else.name}|${_else.seen}`;
   if (key === _elseKey) return;
   _elseKey = key;
   slot.classList.toggle('open', show);
   if (!show) return;
   const at = short(new Date(_else.seen));
-  if (quiet) {
+  if (ask) {
     box.innerHTML = `<div class="re-card" role="group" aria-labelledby="reT"><div class="re-h"><span class="re-ic">${_RE_OFF}</span><div><p class="re-t" id="reT"></p><p class="re-d">If you left work then, end today at that time.</p></div></div><div class="re-a"><button type="button" class="btn-secondary" data-re="keep">Keep Running</button><button type="button" class="btn btn-primary" data-re="end"></button></div></div>`;
     box.querySelector('#reT').textContent = `${_else.name} went quiet at ${at}`;
     box.querySelector('[data-re="end"]').textContent = `End at ${at}`;
   } else {
-    box.innerHTML = `<p class="re-line">${_RE_PC}<span></span></p>`;
-    box.querySelector('span').textContent = `On ${_else.name} · checked in ${_elseAgo(Date.now() - _else.seen)}`;
+    box.innerHTML = `<p class="re-line${quiet ? ' quiet' : _else.app ? '' : ' away'}"><span class="re-dot" aria-hidden="true"></span><span class="re-txt"></span></p>`;
+    // A phone or browser running the session: just where it started and when it was last seen.
+    box.querySelector('.re-txt').textContent = quiet
+      ? `${_else.name} went quiet at ${at}`
+      : _else.app
+        ? `On ${_else.name} · checked in ${_elseAgo(Date.now() - _else.seen)}`
+        : `Started on ${_else.name} · last seen ${at}`;
   }
 }
 document.addEventListener('click', e => {
@@ -6791,12 +6977,10 @@ document.addEventListener('click', e => {
   if (b.dataset.re === 'keep') {
     // Hidden until that device checks in again and then goes quiet again.
     _elseKept = String(_else.seen);
-  } else {
-    const at = new Date(_else.seen);
-    _else = null;
-    checkout(at); // the normal End, at the last check-in
-  }
-  _elseKey = '';
+  } else _endAtCheckIn();
+  // Repaint for sure: the card closes (End) or turns back into the check-in line (Keep).
+  // An empty key used to match "hidden" and skip the repaint, so nothing seemed to happen.
+  _elseKey = null;
   _paintElsewhere();
 });
 setInterval(() => {
@@ -7704,6 +7888,7 @@ function setCalcBtnState(state) {
   const sec = el('todayLoginSection');
   if (sec) sec.dataset.mode = state;
   if (state !== 'start' && _st?.open) _stSetOpen(false);
+  _paintElsewhere(); // the session stopped or started here: the other-device card follows
   if (dd) dd.style.display = 'none';
   const _svgPlay =
     '<svg width="12" height="12" viewBox="0 0 24 24" style="flex-shrink:0"><path fill="currentColor" d="M7 4v16l13-8z"/></svg>';
@@ -7770,6 +7955,10 @@ function _startSession(p) {
   wasDone = false;
   notifSent = false;
   autoStopped = false;
+  _markRunHere(); // this device now runs the session, and checks in for it (#73)
+  // Ending early marked the day a half day; carrying on takes that back.
+  const _early = dayLog(todayKey());
+  if (_early?.autoHalf) saveDayLog(todayKey(), _withDayType(_early, 'fullday'));
   if (el('metaLogin')) el('metaLogin').textContent = short(p);
   setCalcBtnState('running');
   el('shiftInputRow').classList.add('active-state');
@@ -7791,7 +7980,6 @@ function _startSession(p) {
   scheduleNotifications(loginDate.toISOString());
   _startCheckpoint(); // periodic sync while session active
   _syncNow(); // immediately push the start event
-  _markRunHere(); // this device now checks in for the session (#73)
 }
 function isOutsideShift(p) {
   const c = cfg();
@@ -7956,12 +8144,16 @@ function calculate(at) {
   } else {
     p = new Date();
   }
-  // If there's already an active session and the new time is within 1 hour
-  // of the current login, it's a small correction — skip the outside-shift warning.
-  const isSmallCorrection = loginDate && Math.abs(p - loginDate) <= 3600000;
+  // A session is running: the time typed (or picked) corrects its start. It used to
+  // go through the start path, which restarted the session instead (bug, 1.2.36).
+  if (loginDate) {
+    if (!exact && !raw) return; // Enter on an empty field changes nothing
+    if (_fixStartTime(p)) showToast('Start Time Updated', 'success', `Your day now counts from ${short(p)}.`);
+    return;
+  }
   // A day that already has hours asks one question only: "Continue today's
   // session?" (which mentions the shift), never "Start before your shift?" first.
-  if (isOutsideShift(p) && !isSmallCorrection && !_todayEndedSecs()) {
+  if (isOutsideShift(p) && !_todayEndedSecs()) {
     showOutsideShiftModal(p);
     return;
   }
@@ -10906,7 +11098,8 @@ function confirmEndSession() {
   if (isHalfDay) {
     const tk = todayKey(),
       ex = dayLog(tk) || {};
-    saveDayLog(tk, { ...ex, override: 'halfday' });
+    // autoHalf: marked by ending early, not chosen, so continuing later takes it back.
+    if (ex.override !== 'halfday') saveDayLog(tk, { ...ex, override: 'halfday', autoHalf: true });
   }
   checkout();
 }
@@ -10924,6 +11117,8 @@ function _discardTinySession(workedSecs) {
     ...ex,
     loginTime: ex.loginTime || `${firstStart.getHours()}:${firstStart.getMinutes()}:${firstStart.getSeconds()}`,
     loginDisplay: ex.loginDisplay || short(firstStart),
+    pausedAt: undefined,
+    endPending: true,
     checkoutTime: `${p2(now.getHours())}:${p2(now.getMinutes())}:${p2(now.getSeconds())}`,
     checkoutDisplay: short(now),
     hoursWorked: workedSecs / 3600,
@@ -10948,6 +11143,7 @@ function _discardTinySession(workedSecs) {
   el('shiftInputRow').classList.remove('active-state', 'hidden');
   el('shiftActiveLabel').textContent = '—';
   el('autostopBanner').classList.remove('show');
+  _releaseRun();
   _setNoteDirty(tk);
   Store.remove(KEY.day + tk);
   _markDirty(tk);
@@ -11023,6 +11219,7 @@ function deleteDayEntry() {
     el('shiftInputRow').classList.remove('active-state', 'hidden');
     el('shiftActiveLabel').textContent = '—';
     el('autostopBanner').classList.remove('show');
+    _releaseRun();
   }
 
   // Remove from localStorage + queue Supabase sync
@@ -11395,7 +11592,7 @@ function _deUpdateLive() {
     e = parse(el('deEnd').value || '');
   let secs = 0;
   if (s && e) {
-    const eAdj = e <= s ? new Date(e.getTime() + 864e5) : e;
+    const eAdj = _deEndAt(s, e, el('deEnd').value, cfg().use24h === true); // same rule as Save
     secs = Math.floor((eAdj - s) / 1000);
   }
   out.textContent = _isWkndNoteModal
@@ -11696,6 +11893,8 @@ const SbSync = {
       const cd = new Date(dk + 'T00:00:00');
       cd.setHours(cp[0] || 0, cp[1] || 0, cp[2] || 0, 0);
       logoutTimestamp = cd.toISOString();
+    } else if (entry.pausedAt) {
+      logoutTimestamp = entry.pausedAt; // paused: the moment it was paused
     } else if (loginTimestamp && entry.hoursWorked && entry.checkoutDisplay) {
       // Legacy entries recorded before checkoutTime survived a sync.
       logoutTimestamp = new Date(
@@ -11709,7 +11908,14 @@ const SbSync = {
       logout_time: logoutTimestamp,
       hours_worked: Math.min(Math.max(parseFloat(entry.hoursWorked) || 0, 0), 24),
       accumulated_secs: Math.min(Math.round((parseFloat(entry.hoursWorked) || 0) * 3600), 86400),
-      status: statusMap[entry.sessionTag] || 'completed',
+      // Paused and running days say so. They used to go up as "completed", so other
+      // devices (and this one, on the echo) took a pause for the end of the day.
+      status:
+        dk === todayKey() && entry.pausedAt && !entry.checkoutTime
+          ? 'paused'
+          : dk === todayKey() && loginTimestamp && !logoutTimestamp
+            ? 'active'
+            : statusMap[entry.sessionTag] || 'completed',
       // override (past/today confirmed) takes priority; futurePlan (intent) is the fallback
       override_type: this._OVERRIDES.has(entry.override)
         ? entry.override
@@ -11753,20 +11959,67 @@ const SbSync = {
         return false;
       }
       const row = this._toRow(uid, dk, entry);
-      const { data, error } = await window._sbClient
-        .from('work_logs')
-        .upsert(row, { onConflict: 'user_id,log_date' })
-        .select('updated_at')
-        .single();
-      if (error) {
-        this._lastErr = error.code || error.message;
-        console.warn('[SbSync] pushDay:', dk, error.message);
-        return false;
+      const isToday = dk === todayKey(),
+        running = isToday && !!row.login_time && !row.logout_time,
+        fail = error => {
+          this._lastErr = error.code || error.message;
+          console.warn('[SbSync] pushDay:', dk, error.message);
+          return false;
+        };
+      let data = null;
+      // A "still running" save only lands on a day that is still running in the cloud. It
+      // used to replace the whole row, which undid an End pressed on another device.
+      if (running && loginDate && !_claiming()) {
+        const { user_id: _u, log_date: _d, ...cols } = row;
+        const res = await window._sbClient
+          .from('work_logs')
+          .update(cols)
+          .eq('user_id', uid)
+          .eq('log_date', dk)
+          .not('login_time', 'is', null)
+          .is('logout_time', null)
+          .select('updated_at');
+        if (res.error) return fail(res.error);
+        data = res.data?.[0] || null;
+        if (!data) {
+          const cur = await window._sbClient
+            .from('work_logs')
+            .select(this._PULL_COLS)
+            .eq('user_id', uid)
+            .eq('log_date', dk)
+            .maybeSingle();
+          if (cur.error) return fail(cur.error);
+          if (_cloudEnded(cur.data)) {
+            _endFromCloud(cur.data);
+            _paintAfterRemote();
+            return true;
+          }
+          // Ended here while that save was on its way: the End's own save follows.
+          const mine = Store.getDay(dk);
+          if (!loginDate || mine?.checkoutTime || mine?.pausedAt) return true;
+        }
+      }
+      if (!data) {
+        const res = await window._sbClient
+          .from('work_logs')
+          .upsert(row, { onConflict: 'user_id,log_date' })
+          .select('updated_at')
+          .single();
+        if (res.error) return fail(res.error);
+        data = res.data;
       }
       if (data?.updated_at) {
         const local = Store.getDay(dk);
-        if (local) Store.setDay(dk, { ...local, lastUpdated: data.updated_at });
+        if (local) {
+          const u = { ...local, lastUpdated: data.updated_at };
+          // This end is in the cloud now.
+          if (u.endPending && u.checkoutTime === entry.checkoutTime && u.pausedAt === entry.pausedAt)
+            delete u.endPending;
+          Store.setDay(dk, u);
+        }
+        if (isToday) _claimAt = Date.parse(data.updated_at) || _claimAt;
       }
+      if (running) _setClaim(false);
       _clearNoteDirty(dk); // push confirmed — local-write guard no longer needed
       return true;
     } catch (e) {
@@ -11794,7 +12047,90 @@ const SbSync = {
     }
   },
 
-  // Only the columns the merge below reads (and _isBlank checks).
+  // Map a work_logs row → a localStorage day entry (the reverse of _toRow). What the
+  // cloud doesn't store is carried over from this device's copy: rebuilding the day
+  // without it is how a Half Day went back to the full target after a sync.
+  _fromRow(row, local) {
+    const dk = row.log_date,
+      inAt = row.login_time ? new Date(row.login_time) : null,
+      outAt = row.logout_time ? new Date(row.logout_time) : null;
+    // Future days carry futurePlan/futureReason; past/today carry override/note
+    const future = new Date(dk + 'T12:00') > new Date() && dk !== todayKey();
+    const type = this._OVERRIDES.has(row.override_type) ? row.override_type : null;
+    const paused = row.status === 'paused' && !!outAt && dk === todayKey();
+    const keep = {};
+    for (const k of ['withSecs', 'earlyLeaveTarget']) if (local?.[k] != null) keep[k] = local[k];
+    if (local?.autostopped && row.status === 'auto_stopped') keep.autostopped = true;
+    // These belong to the day's type: gone when another device changed it.
+    if (type === (local?.override || null))
+      for (const k of ['todayTargetH', 'autoHalf']) if (local?.[k] != null) keep[k] = local[k];
+    return {
+      ...keep,
+      ...(inAt
+        ? { loginTime: `${inAt.getHours()}:${inAt.getMinutes()}:${inAt.getSeconds()}`, loginDisplay: short(inAt) }
+        : {}),
+      ...(outAt
+        ? {
+            checkoutDisplay: short(outAt),
+            ...(paused
+              ? { pausedAt: outAt.toISOString(), sessionDate: dk }
+              : { checkoutTime: `${p2(outAt.getHours())}:${p2(outAt.getMinutes())}:${p2(outAt.getSeconds())}` })
+          }
+        : {}),
+      hoursWorked: parseFloat(row.hours_worked) || 0,
+      sessionTag: row.status === 'auto_stopped' ? 'autostopped' : 'realtime',
+      ...(future ? (type ? { futurePlan: type } : {}) : { override: type }),
+      ...(row.notes ? (future ? { futureReason: row.notes } : { note: row.notes }) : {}),
+      lastUpdated: row.updated_at
+    };
+  },
+
+  // Merge one cloud row into this device's copy, the same way for a pull and a live
+  // update. Returns 'applied', 'skip' (seen already), 'push' (this device's copy is
+  // right) or 'reend' (the row would restart a day this device ended).
+  _merge(row) {
+    const dk = row.log_date,
+      local = Store.getDay(dk),
+      live = dk === todayKey() && !!loginDate && !autoStopped;
+    if (_cloudEnded(row)) {
+      _endFromCloud(row);
+      return 'applied';
+    }
+    if (_staleRun(row, local)) return 'reend';
+    // Local-write guard: if this day has an unsent save/delete, never let
+    // stale remote data overwrite it — push local up instead.
+    if (_isNoteDirty(dk)) return 'push';
+    // An end from before this session began (paused or ended, then continued here).
+    if (live && row.logout_time) return 'push';
+    if (live && _runMoved(row, local)) {
+      Store.setDay(dk, this._fromRow(row, local));
+      _reanchorRun(dk);
+      return 'applied';
+    }
+    const localTs = local?.lastUpdated ? Date.parse(local.lastUpdated) : NaN,
+      remoteTs = row.updated_at ? Date.parse(row.updated_at) : NaN;
+    // A blank row is a deleted day: remove it here too, instead of
+    // storing it as an empty logged day. A newer local edit still wins.
+    if (this._isBlank(row) && !(localTs > remoteTs)) {
+      if (local) Store.remove(KEY.day + dk);
+      return 'applied';
+    }
+    if (localTs > remoteTs) return 'push';
+    if (localTs === remoteTs) return 'skip'; // identical
+    // Remote is newer (or local has no timestamp) — apply it
+    const next = this._fromRow(row, local);
+    Store.setDay(dk, next);
+    if (dk === todayKey()) {
+      // Paused or ended elsewhere, or edited there: the card counts from that copy.
+      if (!loginDate && !autoStopped && row.logout_time)
+        _sessionAccSecs = next.pausedAt ? Math.round(next.hoursWorked * 3600) : 0;
+      // The day's type changed on another device: the alerts follow the new target.
+      if (live && next.override !== (local?.override || null)) scheduleNotifications(loginDate.toISOString());
+    }
+    return 'applied';
+  },
+
+  // Only the columns the merge above reads (and _isBlank checks).
   _PULL_COLS: 'log_date,login_time,logout_time,hours_worked,status,override_type,notes,updated_at',
 
   // Two-way sync: pull Supabase → local, then push any local entries
@@ -11830,61 +12166,11 @@ const SbSync = {
       (data || []).forEach(row => {
         inCloud.add(row.log_date);
         if (row.updated_at && (!newest || Date.parse(row.updated_at) > Date.parse(newest))) newest = row.updated_at;
-        const local = Store.getDay(row.log_date);
-        // Local-write guard: if this day has an unsent save/delete, never let
-        // stale remote data overwrite it — push local up instead.
-        // If local was fully removed (Store.remove), push a blank record so
-        // Supabase is also cleared rather than restoring the old note.
-        if (_isNoteDirty(row.log_date)) {
-          toPush.push([row.log_date, local || { lastUpdated: new Date().toISOString() }]);
-          return;
-        }
-        // A blank row is a deleted day: remove it here too, instead of
-        // storing it as an empty logged day. A newer local edit still wins.
-        if (
-          this._isBlank(row) &&
-          !(local?.lastUpdated && row.updated_at && Date.parse(local.lastUpdated) > Date.parse(row.updated_at))
-        ) {
-          if (local) Store.remove(KEY.day + row.log_date);
-          return;
-        }
-        if (local?.lastUpdated && row.updated_at) {
-          const localTs = new Date(local.lastUpdated).getTime();
-          const remoteTs = new Date(row.updated_at).getTime();
-          if (localTs > remoteTs) {
-            toPush.push([row.log_date, local]);
-            return;
-          }
-          if (localTs === remoteTs) return; // identical — skip
-        }
-        // Remote is newer (or local has no timestamp) — apply it
-        const loginDt = row.login_time ? new Date(row.login_time) : null;
-        const logoutDt = row.logout_time ? new Date(row.logout_time) : null;
-        // Future days carry futurePlan/futureReason; past/today carry override/note
-        const _isFutureDay = new Date(row.log_date + 'T12:00') > new Date() && row.log_date !== todayKey();
-        Store.setDay(row.log_date, {
-          ...(loginDt
-            ? {
-                loginTime: `${loginDt.getHours()}:${loginDt.getMinutes()}:${loginDt.getSeconds()}`,
-                loginDisplay: short(loginDt)
-              }
-            : {}),
-          ...(logoutDt
-            ? {
-                checkoutDisplay: short(logoutDt),
-                checkoutTime: `${p2(logoutDt.getHours())}:${p2(logoutDt.getMinutes())}:${p2(logoutDt.getSeconds())}`
-              }
-            : {}),
-          hoursWorked: parseFloat(row.hours_worked) || 0,
-          sessionTag: row.status === 'auto_stopped' ? 'autostopped' : 'realtime',
-          ...(_isFutureDay
-            ? this._OVERRIDES.has(row.override_type)
-              ? { futurePlan: row.override_type }
-              : {}
-            : { override: this._OVERRIDES.has(row.override_type) ? row.override_type : null }),
-          ...(row.notes ? (_isFutureDay ? { futureReason: row.notes } : { note: row.notes }) : {}),
-          lastUpdated: row.updated_at
-        });
+        const how = this._merge(row);
+        // Removed here and not sent yet (Store.remove): a blank record goes up, so
+        // Supabase is cleared too rather than restoring the old entry.
+        if (how === 'push' || how === 'reend')
+          toPush.push([row.log_date, Store.getDay(row.log_date) || { lastUpdated: new Date().toISOString() }]);
       });
 
       // Push every local entry that Supabase has never seen
@@ -12318,7 +12604,104 @@ function _logEndAt(log) {
     d.setHours(p[0] || 0, p[1] || 0, p[2] || 0, 0);
     return d;
   }
+  if (log?.pausedAt) return new Date(log.pausedAt);
   return log?.checkoutDisplay ? parse(log.checkoutDisplay) : null;
+}
+
+// ── Ended is ended ────────────────────────────────────
+// Every device shows a running session, and each used to save "still running" with a
+// newer time than the End pressed on another one, so ended sessions came back. Now an
+// End wins over a running copy, whatever the clocks say; only Start or Continue reopens.
+//
+// Does this cloud row end (or pause, or delete) the session running here?
+function _cloudEnded(row) {
+  if (!row || row.log_date !== todayKey() || !loginDate || autoStopped || _claiming()) return false;
+  const at = Date.parse(row.updated_at || '') || 0;
+  if (at <= _claimAt) return false; // from before this device's own last save
+  if (SbSync._isBlank(row)) return at > +loginDate;
+  if (!row.logout_time) return false;
+  // This session is already in the cloud as running (not _claiming), so an end there is
+  // newer, whatever time it carries ("End at 5:00" pressed at 5:20). Right after a
+  // restart, the device that runs it still checks the end isn't an old pause: it was
+  // saved after this device's own copy, or is later than the start.
+  const mine = Date.parse(Store.getDay(row.log_date)?.lastUpdated || '') || 0;
+  return !_runHere() || _claimAt > 0 || at > mine || Date.parse(row.logout_time) > +loginDate;
+}
+// Take that end: today's copy, then the timer. A note not sent yet is kept.
+function _endFromCloud(row) {
+  const dk = row.log_date,
+    local = Store.getDay(dk);
+  let unsent = false;
+  if (SbSync._isBlank(row)) Store.remove(KEY.day + dk);
+  else {
+    const day = SbSync._fromRow(row, local);
+    unsent = _isNoteDirty(dk) && (local?.note || '') !== (day.note || '');
+    if (unsent) day.note = local?.note || undefined;
+    Store.setDay(dk, day);
+  }
+  if (unsent) _dirtyDays.add(dk);
+  else {
+    _dirtyDays.delete(dk);
+    _clearNoteDirty(dk);
+  }
+  _stopFromRemote(Store.getDay(dk));
+}
+// Stop the timer because another device ended, paused or deleted today. Silent: no
+// modals, no prompts.
+function _stopFromRemote(log) {
+  cancelScheduledNotifications();
+  if (ticker) {
+    clearInterval(ticker);
+    ticker = null;
+  }
+  _stopCheckpoint();
+  loginDate = null;
+  autoStopped = false;
+  wasDone = false;
+  notifSent = false;
+  // Paused: the hours so far, for Resume. Ended: the day's own log has them.
+  _sessionAccSecs = log?.pausedAt ? Math.round((log.hoursWorked || 0) * 3600) : 0;
+  Store.clearSession();
+  _releaseRun();
+  setCalcBtnState('start');
+  el('shiftInputRow').classList.remove('active-state', 'hidden');
+  el('shiftActiveLabel').textContent = '—';
+  el('autostopBanner').classList.remove('show');
+  // Close any modals that fired from stale local state before the end arrived
+  el('dailyTargetReachedOverlay')?.classList.remove('open');
+  el('endSessionOverlay')?.classList.remove('open');
+}
+// A "running" row for a day ended here, that just carries on the session we ended: a
+// copy from a device that hasn't seen the End yet. Never restart from it. A session
+// really continued elsewhere has a gap in its hours (or says "active" once our End is up).
+function _staleRun(row, local) {
+  if (!local || loginDate || row.log_date !== todayKey() || !row.login_time || row.logout_time) return false;
+  if (!local.checkoutTime && !local.pausedAt) return false;
+  if (row.status === 'active' && !local.endPending) return false;
+  const sinceEnd = (Date.parse(row.updated_at) - _logEndAt(local)) / 1000;
+  return (parseFloat(row.hours_worked) || 0) * 3600 >= (local.hoursWorked || 0) * 3600 + sinceEnd - 90;
+}
+// The session running here was changed on another device (its start corrected, or ended
+// and continued there): its hours no longer match what this device is counting.
+function _runMoved(row, local) {
+  if (_claiming() || _syncInFlight || !row.login_time || row.logout_time) return false;
+  const at = Date.parse(row.updated_at);
+  // Not one of this device's own saves coming back, nor older than an unsent edit.
+  if (!(at > (_claimAt || Date.parse(local?.lastUpdated) || 0))) return false;
+  const ours = _sessionAccSecs + (at - loginDate) / 1000;
+  return Math.abs((parseFloat(row.hours_worked) || 0) * 3600 - ours) > (_runHere() ? 120 : 30);
+}
+function _reanchorRun(dk) {
+  loginDate = null;
+  if (!_resumeFromLog(Store.getDay(dk))) return;
+  persistSession();
+  scheduleNotifications(loginDate.toISOString());
+}
+function _paintAfterRemote() {
+  renderHistory();
+  renderPenalties();
+  if (loginDate && !autoStopped) render();
+  else renderEmptyState();
 }
 
 let _lastPullAt = 0;
@@ -12356,30 +12739,15 @@ function _refreshFromCloud(force, full) {
     // after an update, showing the window) "ended" the session at a random
     // hour. (Relies on the two devices' clocks being roughly in step, which
     // is already true for everything else here.)
+    //
+    // pullAll already stopped a session its rows say has ended (_cloudEnded). This
+    // catches a day whose saved copy was ended while the session was still open here.
+    _liveHoldUntil = 0; // the cloud has answered (or can't be reached): saving may go on
     const _pulled = Store.getDay(todayKey());
     const _endAt = _logEndAt(_pulled);
-    const _endedRemotely = !!loginDate && !!_endAt && _endAt.getTime() > loginDate.getTime();
-    if (_endedRemotely) {
-      cancelScheduledNotifications();
-      if (ticker) {
-        clearInterval(ticker);
-        ticker = null;
-      }
-      _stopCheckpoint();
-      loginDate = null;
-      autoStopped = false;
-      wasDone = false;
-      notifSent = false;
-      _sessionAccSecs = _pulled.hoursWorked ? Math.round(_pulled.hoursWorked * 3600) : 0;
-      Store.clearSession();
-      setCalcBtnState('start'); // session ended on another device — show Quick Start, not Resume
-      el('shiftInputRow').classList.remove('active-state', 'hidden');
-      el('shiftActiveLabel').textContent = '—';
-      el('autostopBanner').classList.remove('show');
-      // Close any modals that fired from stale local state before the pull landed
-      el('dailyTargetReachedOverlay')?.classList.remove('open');
-      el('endSessionOverlay')?.classList.remove('open');
-    }
+    const _endedRemotely =
+      !!loginDate && !autoStopped && !_claiming() && !!_endAt && _endAt.getTime() > loginDate.getTime();
+    if (_endedRemotely) _stopFromRemote(_pulled);
 
     // And the other way round: a session started on another device since
     // this one last looked. Pick it up instead of showing an empty day.
@@ -12507,52 +12875,21 @@ function _onRemoteWorkLog(payload) {
   try {
     if (payload.eventType === 'DELETE') {
       Store.remove(KEY.day + dk);
+      if (dk === todayKey() && loginDate && !autoStopped && !_claiming()) _stopFromRemote(null);
     } else {
-      // Skip if our local copy is already as new (avoids overwriting fresh edits / own echo)
-      const local = Store.getDay(dk);
-      const blank = SbSync._isBlank(newRow);
-      if (
-        local?.lastUpdated &&
-        newRow.updated_at &&
-        new Date(local.lastUpdated) >= new Date(newRow.updated_at) &&
-        !(blank && local.lastUpdated === newRow.updated_at)
-      )
-        return;
-      // Blanked by a delete on another device.
-      if (blank) Store.remove(KEY.day + dk);
-      const loginDt = newRow.login_time ? new Date(newRow.login_time) : null;
-      const logoutDt = newRow.logout_time ? new Date(newRow.logout_time) : null;
-      // Future days carry futurePlan/futureReason; past/today carry override/note
-      const _isFutureDay = new Date(dk + 'T12:00') > new Date() && dk !== todayKey();
-      if (!blank)
-        Store.setDay(dk, {
-          ...(loginDt
-            ? {
-                loginTime: `${loginDt.getHours()}:${loginDt.getMinutes()}:${loginDt.getSeconds()}`,
-                loginDisplay: short(loginDt)
-              }
-            : {}),
-          ...(logoutDt
-            ? {
-                checkoutDisplay: short(logoutDt),
-                checkoutTime: `${p2(logoutDt.getHours())}:${p2(logoutDt.getMinutes())}:${p2(logoutDt.getSeconds())}`
-              }
-            : {}),
-          hoursWorked: parseFloat(newRow.hours_worked) || 0,
-          sessionTag: newRow.status === 'auto_stopped' ? 'autostopped' : 'realtime',
-          ...(_isFutureDay
-            ? SbSync._OVERRIDES.has(newRow.override_type)
-              ? { futurePlan: newRow.override_type }
-              : {}
-            : { override: SbSync._OVERRIDES.has(newRow.override_type) ? newRow.override_type : null }),
-          ...(newRow.notes ? (_isFutureDay ? { futureReason: newRow.notes } : { note: newRow.notes }) : {}),
-          lastUpdated: newRow.updated_at
-        });
+      const how = SbSync._merge(newRow);
+      // It would have restarted the day ended here: send that End again.
+      if (how === 'reend') {
+        _dirtyDays.add(dk);
+        setTimeout(_syncNow, 0);
+      }
+      if (how !== 'applied') return;
     }
     // A session just started on another device: run it here too.
     if (dk === todayKey() && !loginDate && !autoStopped && _resumeFromLog(Store.getDay(dk))) _startCheckpoint();
     renderHistory();
     if (!loginDate) renderEmptyState();
+    else if (dk === todayKey() && !autoStopped) render(); // a new day type shows at once
   } finally {
     _applyingRemote = false;
   }
@@ -12573,10 +12910,12 @@ function _resumeFromLog(tl) {
     // mark the running segment. The log's hours were current as of
     // lastUpdated, so carry on from there instead of counting the pause.
     const at = tl.lastUpdated ? new Date(tl.lastUpdated) : null;
-    if (tl.hoursWorked != null && at && !isNaN(at) && at >= d && at <= new Date()) {
+    // (The server's clock may run a little ahead of this one.)
+    if (tl.hoursWorked != null && at && !isNaN(at) && at >= d && at - Date.now() < 300000) {
       _sessionAccSecs = Math.round(tl.hoursWorked * 3600);
-      loginDate = at;
+      loginDate = new Date(Math.min(+at, Date.now()));
     } else {
+      _sessionAccSecs = 0;
       loginDate = d;
     }
     setCalcBtnState('running');
@@ -12616,6 +12955,13 @@ function restoreSession() {
   if (s.loginISO && !s.autoStopped) {
     const d = new Date(s.loginISO);
     if (isNaN(d.getTime()) || d > new Date()) {
+      Store.clearSession();
+      return;
+    }
+    // The day was ended or paused after this session began: it stays that way.
+    const end = _logEndAt(dayLog(todayKey()));
+    if (end && end > d) {
+      _sessionAccSecs = 0;
       Store.clearSession();
       return;
     }
@@ -12883,6 +13229,19 @@ function _impApply(mode) {
   });
 })();
 
+// "Left at" as the moment you actually left: the first time after Started. A time typed
+// without AM/PM ("12:20") used to be read as 12:20 PM and pushed to the next day when it
+// came before the start, so 3:20 PM to "12:20" saved as 21h instead of 9h (bug, 1.2.36).
+// AM/PM you type, and 24-hour mode, are kept as they are.
+function _deEndAt(s, e, raw, h24) {
+  const after = x => (x <= s ? new Date(+x + 864e5) : x);
+  let best = after(e);
+  if (!h24 && !/[ap]/i.test(raw || '')) {
+    const other = after(new Date(+e + (e.getHours() < 12 ? 12 : -12) * 36e5));
+    if (other - s < best - s) best = other;
+  }
+  return best;
+}
 function saveDayEditModal() {
   const key = _dayEditKey;
   if (!key) return;
@@ -12949,13 +13308,32 @@ function saveDayEditModal() {
   // Half-day demotion: if the half-day layout is active but the user has entered real
   // login + logout times that exceed half the daily target, treat it as a normal entry
   // (switch back to the default duration/target layout instead of the half-day card).
-  if (activeOverride === 'halfday' && s && e && key <= todayKey()) {
-    const _eHd = e <= s ? new Date(e.getTime() + 24 * 3600 * 1000) : e;
+  // (Times left as they were keep the type you picked.)
+  const sameTimes =
+    !!ex.loginDisplay &&
+    !!s &&
+    short(s) === ex.loginDisplay &&
+    (e ? short(e) === ex.checkoutDisplay : !ex.checkoutDisplay);
+  if (activeOverride === 'halfday' && s && e && key <= todayKey() && !sameTimes) {
+    const _eHd = _deEndAt(s, e, el('deEnd').value, cfg().use24h === true);
     if (Math.floor((_eHd - s) / 1000) > (c.dailyH * 3600) / 2) activeOverride = null;
   }
 
+  // Today off, with the session still running: end it first, as the day-type menu asks.
+  if (isToday && loginDate && !autoStopped && (activeOverride === 'holiday' || activeOverride === 'leave')) {
+    el('deErr').textContent = "End today's session first.";
+    el('deErr').classList.add('show');
+    return;
+  }
+  // The day as it will be saved: a new type drops the old one's target and plan.
+  const base =
+    (ex.override || null) === activeOverride
+      ? { ...ex, futurePlan: undefined, futureReason: undefined }
+      : _withDayType(ex, activeOverride === 'halfday' ? 'halfday' : 'fullday');
   const _isFutureDay = new Date(key + 'T12:00') > new Date() && key !== todayKey();
-  if (activeOverride === 'halfday') {
+  // Half Day with times typed in goes through the same saves as a Full Day below. It
+  // used to ignore the times and store half the daily hours, worked or not.
+  if (activeOverride === 'halfday' && (_isFutureDay || sameTimes || !s || (!e && !isToday))) {
     if (_isFutureDay) {
       saveDayLogAndSync(key, {
         ...ex,
@@ -12965,12 +13343,14 @@ function saveDayEditModal() {
       });
     } else {
       saveDayLogAndSync(key, {
-        ...ex,
-        hoursWorked: c.dailyH / 2,
-        override: 'halfday',
-        sessionTag: 'edited',
+        ...base,
+        // No times: a past half day counts as half the hours; today has only what's worked.
+        ...(isToday || ex.loginTime ? {} : { hoursWorked: c.dailyH / 2 }),
+        sessionTag: isToday ? ex.sessionTag : 'edited',
+        lastUpdated: new Date().toISOString(),
         ...(_deNoteVal ? { note: _deNoteVal } : { note: null })
       });
+      if (isToday && loginDate) scheduleNotifications(loginDate.toISOString());
     }
   } else if (activeOverride === 'holiday' || activeOverride === 'leave') {
     if (_isFutureDay) {
@@ -12983,10 +13363,11 @@ function saveDayEditModal() {
       setTimeout(() => _payrollCheck('dayoff', key), 0); // Penalty Reminders, rung 1
     } else {
       saveDayLogAndSync(key, {
-        ...ex,
+        ...base,
         hoursWorked: 0,
         override: activeOverride,
         sessionTag: 'edited',
+        lastUpdated: new Date().toISOString(),
         ...(_deNoteVal ? { note: _deNoteVal } : { note: null })
       });
     }
@@ -12998,7 +13379,9 @@ function saveDayEditModal() {
       el('shiftActiveLabel').textContent = `Started at ${short(s)}`;
       persistSession();
     } else {
-      // No active session — start one from the given time
+      // No active session — start one from the given time, counting from zero
+      // (hours from an earlier pause used to be added on top).
+      _sessionAccSecs = 0;
       loginDate = s;
       _markRunHere();
       wasDone = false;
@@ -13010,17 +13393,23 @@ function saveDayEditModal() {
       persistSession();
       if (ticker) clearInterval(ticker);
       ticker = setInterval(render, 1000);
+      _startCheckpoint();
     }
     saveDayLogAndSync(key, {
-      ...ex,
+      ...base,
+      checkoutTime: undefined, // running: no end
+      checkoutDisplay: undefined,
+      pausedAt: undefined,
+      autostopped: false,
       loginTime: `${s.getHours()}:${s.getMinutes()}:${s.getSeconds()}`,
       loginDisplay: short(s),
       sessionTag: 'edited',
       withSecs: withSecs || undefined,
       lastUpdated: new Date().toISOString(),
-      override: null,
+      override: activeOverride,
       ...(_deNoteVal ? { note: _deNoteVal } : { note: null })
     });
+    scheduleNotifications(loginDate.toISOString());
     el('deErr').classList.remove('show');
     persist();
     closeDayEditModal();
@@ -13040,29 +13429,18 @@ function saveDayEditModal() {
       el('deErr').classList.add('show');
       return;
     }
-    // Overnight shift: if end <= start, treat end as next day
-    const eAdj = e <= s ? new Date(e.getTime() + 24 * 3600 * 1000) : e;
+    // The first time after the start (overnight goes to the next day).
+    const eAdj = _deEndAt(s, e, el('deEnd').value, c.use24h === true);
     el('deErr').classList.remove('show');
     const worked = Math.floor((eAdj - s) / 1000);
-    saveDayLogAndSync(key, {
-      ...ex,
-      loginTime: `${s.getHours()}:${s.getMinutes()}:${s.getSeconds()}`,
-      loginDisplay: short(s),
-      checkoutTime: `${p2(eAdj.getHours())}:${p2(eAdj.getMinutes())}:${p2(eAdj.getSeconds())}`,
-      checkoutDisplay: short(eAdj),
-      withSecs: withSecs || undefined,
-      hoursWorked: worked / 3600,
-      lastUpdated: new Date().toISOString(),
-      sessionTag: 'edited',
-      override: null,
-      ...(_deNoteVal ? { note: _deNoteVal } : { note: null })
-    });
-    // Exit time was explicitly set for today → end any active session.
+    // Exit time was explicitly set for today → end any active session, before saving:
+    // the save syncs at once, and that rewrote the day as still running.
     // Also covers a *paused* day (loginDate already null, but _sessionAccSecs
     // still holds the accumulated time): renderEmptyState reads _sessionAccSecs
     // in preference to the saved log, so leaving it stale here would make the
     // edit appear to do nothing.
     if (isToday && (loginDate || _sessionAccSecs > 0)) {
+      cancelScheduledNotifications();
       if (ticker) {
         clearInterval(ticker);
         ticker = null;
@@ -13072,11 +13450,27 @@ function saveDayEditModal() {
       autoStopped = false;
       _sessionAccSecs = 0;
       Store.clearSession();
+      _releaseRun();
       setCalcBtnState('ended');
       el('shiftInputRow').classList.remove('active-state', 'hidden');
       el('shiftActiveLabel').textContent = '—';
       el('autostopBanner').classList.remove('show');
     }
+    saveDayLogAndSync(key, {
+      ...base,
+      pausedAt: undefined,
+      endPending: isToday || undefined,
+      loginTime: `${s.getHours()}:${s.getMinutes()}:${s.getSeconds()}`,
+      loginDisplay: short(s),
+      checkoutTime: `${p2(eAdj.getHours())}:${p2(eAdj.getMinutes())}:${p2(eAdj.getSeconds())}`,
+      checkoutDisplay: short(eAdj),
+      withSecs: withSecs || undefined,
+      hoursWorked: worked / 3600,
+      lastUpdated: new Date().toISOString(),
+      sessionTag: 'edited',
+      override: activeOverride,
+      ...(_deNoteVal ? { note: _deNoteVal } : { note: null })
+    });
   }
 
   persist();
@@ -13116,9 +13510,8 @@ function openWeekPlanModal() {
   const c = cfg(),
     wk = week(0),
     tk = todayKey();
-  const mon = wk[0].date,
-    fri = wk[4].date;
-  el('wpWeekRange').textContent = `${MONTHS[mon.getMonth()]} ${mon.getDate()}–${fri.getDate()} · Confirm your schedule`;
+  // weekRangeLabel names both months when the week runs into a new one.
+  el('wpWeekRange').textContent = `${weekRangeLabel(0)} · Confirm your schedule`;
 
   // One dropdown per day. A change saves straight away, as before.
   const rows = el('wpDayRows');
@@ -13170,9 +13563,9 @@ function _wpDayRowsHtml(wk, tk, idPrefix) {
   ];
   return wk
     .map(day => {
-      const log = dayLog(day.key);
-      // futurePlan is set by Future Days page; override by confirmed entries — read both
-      const ov = log?.futurePlan || log?.override || 'fullday';
+      // What's confirmed on the day, else what's planned.
+      const type = _dayTypeOf(day.key),
+        ov = opts.some(([v]) => v === type) ? type : 'fullday';
       const isToday = day.key === tk,
         id = `${idPrefix}-${day.key}`;
       return `<div class="wp-day-row">
@@ -13206,19 +13599,41 @@ function _wpMoreSummary() {
   el('wpLateSum').textContent = late.join(', ') || 'None';
 }
 
+// A day still to come is only planned (the plan becomes its type on the day). Half Day
+// here used to credit half the hours at once, and Full Day left an earlier plan in place.
 function wpSetOverride(key, type) {
-  const c = cfg(),
+  const tk = todayKey(),
     ex = dayLog(key) || {};
-  if (type === 'fullday') {
-    if (ex.override) {
-      delete ex.override;
-      saveDayLogAndSync(key, ex);
-    }
-  } else if (type === 'halfday') {
-    saveDayLogAndSync(key, { ...ex, hoursWorked: c.dailyH / 2, override: 'halfday', sessionTag: 'edited' });
-  } else {
-    saveDayLogAndSync(key, { ...ex, hoursWorked: 0, override: type, sessionTag: 'edited' });
+  if (key > tk) {
+    const { override: _o, autoHalf: _a, todayTargetH: _t, hoursWorked: _h, ...u } = ex;
+    if (type === 'fullday' && !_dayTypeOf(key)) return;
+    saveDayLogAndSync(key, {
+      ...u,
+      futurePlan: type === 'fullday' ? null : type,
+      lastUpdated: new Date().toISOString()
+    });
+    return;
   }
+  const off = type === 'leave' || type === 'holiday';
+  if (key === tk && off && _tdHasHours()) {
+    showToast("End or clear today's hours first", 'info');
+    const s = document.querySelector(`select[data-wp-key="${key}"]`);
+    if (s) {
+      s.value = _dayTypeOf(key) || 'fullday';
+      window.MenuSelect?.sync(s);
+    }
+    return;
+  }
+  const u = _withDayType(ex, type);
+  if (off) Object.assign(u, { override: type, hoursWorked: 0, sessionTag: 'edited' });
+  // A past half day with no times counts as half the hours, as in Update Entry.
+  else if (type === 'halfday' && key < tk && !ex.loginTime)
+    Object.assign(u, { hoursWorked: cfg().dailyH / 2, sessionTag: 'edited' });
+  saveDayLogAndSync(key, u);
+  if (key !== tk) return;
+  if (loginDate) scheduleNotifications(loginDate.toISOString());
+  _tdSyncPlan();
+  selectDay(tk);
 }
 
 function saveWeekPlan() {
@@ -14252,9 +14667,21 @@ function _openDayDone(workedSecs) {
   // Same facts as the Today card's Clock tab, plus today's total (a daily
   // modal, so no week figure): Started · Done at · Total.
   el('dtrStart').textContent = _dayStartDisplay();
-  el('dtrDoneAt').textContent = loginDate ? short(_leaveAt(effSecs())) : short(new Date());
-  el('dailyTargetHours').textContent = durWorked(workedSecs);
+  // #75: the device running the session went quiet, so this sheet asks the one
+  // question: end at its last check-in, or keep working here.
+  const q = _elseQuiet(),
+    qAt = q ? new Date(q.seen) : null;
+  el('dtrQuiet').hidden = !q;
+  if (q) el('dtrQuietTxt').textContent = `${q.name} went quiet at ${short(qAt)}`;
+  el('dtrDoneK').textContent = q ? 'Last check-in' : 'Done at';
+  el('dtrDoneAt').textContent = q ? short(qAt) : loginDate ? short(_leaveAt(effSecs())) : short(new Date());
+  const upTo = q && loginDate ? _sessionAccSecs + Math.max(0, Math.floor((qAt - loginDate) / 1000)) : workedSecs;
+  el('dailyTargetHours').textContent = durWorked(upTo);
+  el('dailyTargetEndBtn').textContent = q ? `End at ${short(qAt)}` : 'End for today';
+  el('dailyTargetEndBtn').dataset.quiet = q ? '1' : '';
   el('dailyTargetReachedOverlay').classList.add('open');
+  _elseKey = null;
+  _paintElsewhere(); // the card stops asking while the sheet does
 }
 // Phones: the Apple-style sheets follow your finger; pulling one down does what
 // its quiet button does (data-dismiss).
@@ -14271,6 +14698,10 @@ document.querySelectorAll('.overlay.am-host').forEach(ov =>
 el('dailyTargetCancelBtn').addEventListener('click', () => {
   // "Keep working". Still running (Recommend Timings on): just close.
   el('dailyTargetReachedOverlay').classList.remove('open');
+  // #75: keeping it means "don't ask about the quiet device again" until it checks in.
+  if (el('dailyTargetEndBtn').dataset.quiet === '1' && _else) _elseKept = String(_else.seen);
+  _elseKey = null;
+  _paintElsewhere();
   if (loginDate) return;
   // Paused at the target (Recommend Timings off): resume from now; the gap isn't counted.
   loginDate = new Date();
@@ -14281,6 +14712,12 @@ el('dailyTargetCancelBtn').addEventListener('click', () => {
 });
 el('dailyTargetEndBtn').addEventListener('click', () => {
   el('dailyTargetReachedOverlay').classList.remove('open');
+  // #75: end at the quiet device's last check-in, the same End as the card's.
+  if (el('dailyTargetEndBtn').dataset.quiet === '1' && loginDate && _else) {
+    _skipDaySummary = true;
+    _endAtCheckIn();
+    return;
+  }
   // Still running: end it the usual way, without a second "day done" sheet.
   if (loginDate) {
     _skipDaySummary = true;
@@ -14296,10 +14733,13 @@ el('dailyTargetEndBtn').addEventListener('click', () => {
     ...ex,
     checkoutDisplay: short(now),
     checkoutTime: `${p2(now.getHours())}:${p2(now.getMinutes())}:${p2(now.getSeconds())}`,
+    pausedAt: undefined,
     hoursWorked: _sessionAccSecs / 3600,
     lastUpdated: now.toISOString(),
+    endPending: true,
     sessionTag: ex.sessionTag || 'realtime'
   });
+  _releaseRun();
   persist();
   _sessionAccSecs = 0;
   _sessionCheckoutTime = null;
@@ -16137,6 +16577,10 @@ const Devices = {
       me.s = new Date().toISOString();
       if (run) me.run = run;
       else delete me.run;
+      // The Windows app stays alive in the tray, so its silence means the PC went off.
+      // Phones and browser tabs pause when locked or closed: they never "go quiet" (#76).
+      if (window.__TAURI__) me.a = 1;
+      else delete me.a;
     });
   },
 
@@ -16167,7 +16611,11 @@ const Devices = {
         // new session, and a stale id would revoke nothing.
         sid: (await _sessionId()) || mine?.sid || null,
         r: null,
-        s: new Date().toISOString()
+        s: new Date().toISOString(),
+        // Keep what the check-ins say (#73, #76): a relaunch mid-session (the Windows app
+        // at sign-in) used to drop them, and other devices lost the status until the next beat.
+        ...(mine?.run ? { run: mine.run } : {}),
+        ...(window.__TAURI__ ? { a: 1 } : {})
       };
       await this._write(uid, map);
     } catch (e) {
@@ -16977,18 +17425,11 @@ function _ob2SecClick() {
     el('notifPermBar').classList.add('show');
   }
 
-  let tl = dayLog(tk);
-
   // ── Feature: Future Day Plans Auto-Activate ──────────────────────────────
   // If today has a futurePlan (Holiday / Leave / Half Day) set ahead of time
   // but no confirmed override yet, promote it to override so the planned-day
   // UI shows immediately without prompting the user to start tracking.
-  if (tl?.futurePlan && !tl?.override) {
-    const _promoted = { ...tl, override: tl.futurePlan };
-    if (tl.futureReason) _promoted.note = _promoted.note || tl.futureReason;
-    saveDayLog(tk, _promoted);
-    tl = dayLog(tk); // re-read after promotion
-  }
+  const tl = _promotePlan();
 
   if (tl?.loginTime && !tl?.autostopped && !tl?.checkoutDisplay) {
     // Active session: has a start time, no exit time, not auto-stopped — resume timer

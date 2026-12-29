@@ -4508,18 +4508,62 @@
         overflow: hidden;
         min-height: 0;
       }
+      /* #75: the card always says where the session is: grey while the other device
+       checks in (breathing dot), amber once it has gone quiet. */
       .re-line {
         display: flex;
         align-items: center;
-        justify-content: center;
-        gap: 6px;
-        margin: 10px 0 0;
+        gap: 8px;
+        margin: 12px 0 0;
+        padding: 8px 10px;
+        border-radius: 10px;
+        background: var(--surface-raised);
         font-size: 12px;
-        color: var(--text-muted);
+        color: var(--muted-fg);
       }
-      .re-line svg {
-        width: 14px;
-        height: 14px;
+      .re-dot {
+        width: 7px;
+        height: 7px;
+        flex: none;
+        border-radius: 50%;
+        background: var(--success);
+        animation: re-breathe 2.4s ease-in-out infinite;
+      }
+      @keyframes re-breathe {
+        50% {
+          opacity: 0.35;
+        }
+      }
+      .re-line.quiet {
+        background: var(--warning-bg);
+        color: var(--warning);
+      }
+      .re-line.away .re-dot {
+        background: var(--text-muted);
+        animation: none;
+      }
+      .re-line.quiet .re-dot {
+        background: var(--warning);
+        animation: none;
+      }
+      .dtr-quiet {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        margin: 2px auto 0;
+        padding: 6px 10px;
+        border-radius: 999px;
+        background: var(--warning-bg);
+        color: var(--warning);
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .dtr-quiet[hidden] {
+        display: none;
+      }
+      .dtr-quiet svg {
+        width: 13px;
+        height: 13px;
         flex: none;
       }
       .re-card {
@@ -4585,7 +4629,8 @@
       }
       @media (prefers-reduced-motion: reduce) {
         .re-slot,
-        .re-card {
+        .re-card,
+        .re-dot {
           transition: none;
           animation: none;
         }
@@ -21057,13 +21102,29 @@
         </div>
         <p class="am-t" id="dtrTitle">That's your day.</p>
         <p class="am-d">Every hour's in. The rest of the day is yours.</p>
+        <!-- #75: the device running the session went quiet; this sheet asks once -->
+        <p class="dtr-quiet" id="dtrQuiet" hidden>
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 2v10" />
+            <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
+          </svg>
+          <span id="dtrQuietTxt"></span>
+        </p>
         <div class="am-facts">
           <div>
             <div class="am-k">Started</div>
             <div class="am-v" id="dtrStart">—</div>
           </div>
           <div>
-            <div class="am-k">Done at</div>
+            <div class="am-k" id="dtrDoneK">Done at</div>
             <div class="am-v" id="dtrDoneAt">—</div>
           </div>
           <div>

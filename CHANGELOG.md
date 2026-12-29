@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Changed
+
+- Updated web-push to 4.0.0 and @vercel/kv to 3.0.0 (server files for closed-app notifications, not in use yet).
+
 ## [1.2.37] - 2026-12-29
 
 ### Changed

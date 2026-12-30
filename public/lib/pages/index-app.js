@@ -4829,12 +4829,6 @@ function _scInit() {
   ov.addEventListener('click', e => {
     if (e.target === ov) closeSalaryCycle();
   });
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && ov.classList.contains('open')) {
-      closeSalaryCycle();
-      el('scRow')?.focus();
-    }
-  });
   window.Sheet?.attach(ov.querySelector('.dialog'), {
     close: closeSalaryCycle,
     isOpen: () => ov.classList.contains('open') && !ov.classList.contains('sc-pop')
@@ -10758,12 +10752,6 @@ function closeBugReport() {
   ov.addEventListener('click', e => {
     if (e.target === ov) closeBugReport();
   });
-  ov.addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
-      e.stopPropagation();
-      closeBugReport();
-    }
-  });
   el('bgDesc').addEventListener('input', _bgUpdate);
   el('bgChips').addEventListener('click', e => {
     const c = e.target.closest('.bg-chip');
@@ -14237,9 +14225,6 @@ el('whatsNewBtn')?.addEventListener('click', () => openWhatsNew());
   ov.addEventListener('click', e => {
     if (e.target === ov) closeWhatsNew();
   });
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && ov.classList.contains('open')) closeWhatsNew();
-  });
   window.Sheet?.attach(ov.querySelector('.email-modal'), {
     close: closeWhatsNew,
     isOpen: () => ov.classList.contains('open'),
@@ -14604,7 +14589,7 @@ window.Sheet?.attach(el('dayEditOverlay').querySelector('.dialog'), {
 el('dayEditOverlay').addEventListener('click', e => {
   if (e.target === el('dayEditOverlay')) closeDayEditModal();
 });
-// Desktop sheet: a round close button (Cancel is hidden there) and Esc.
+// Desktop sheet: a round close button (Cancel is hidden there).
 (() => {
   const head = el('dayEditOverlay')?.querySelector('#deMainPage .dialog-head');
   if (!head) return;
@@ -14616,9 +14601,6 @@ el('dayEditOverlay').addEventListener('click', e => {
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
   x.addEventListener('click', () => closeDayEditModal());
   head.appendChild(x);
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && el('dayEditOverlay').classList.contains('open')) closeDayEditModal();
-  });
 })();
 el('dayEditDeleteBtn').addEventListener('click', deleteDayEntry);
 
@@ -14804,23 +14786,49 @@ document.addEventListener('keydown', ev => {
 
 // Clear button (removed in combo design — no longer needed)
 
+// Escape closes one layer a press, the one on top, the way its own quiet button does
+// (the time picker over Update Entry closes alone, so the entry keeps its edits).
+// Only setup (#obOverlay) and "Logging Out" stay: neither can be skipped.
+// A new dialog goes in this list; a test checks that none is missing.
+const _escHide = id => () => el(id).classList.remove('open');
+const _escClick = id => () => el(id).click();
+const _ESC_LAYERS = [
+  ['signingOutOverlay', () => {}],
+  ['tpModal', closeTpModal],
+  ['wpPickerOverlay', closeWeekPicker],
+  ['createPwdOverlay', closeCreatePwdModal],
+  ['upwdOverlay', closeUpwdModal],
+  ['autoStopRecoveryOverlay', closeAutoStopRecovery],
+  ['emailModalOverlay', closeEmailModal],
+  ['dayEditOverlay', closeDayEditModal],
+  ['newPlanOverlay', closeNewPlanModal],
+  ['weekReportOverlay', closeWeekReport],
+  ['weekPlanOverlay', dismissWeekPlan],
+  [
+    'salaryOverlay',
+    () => {
+      closeSalaryCycle();
+      el('scRow')?.focus();
+    }
+  ],
+  ['supportOverlay', () => (el('ctApps').hasAttribute('hidden') ? closeSupportModal() : _ctCloseApps())],
+  ['bugOverlay', closeBugReport],
+  ['whatsNewOverlay', closeWhatsNew],
+  ['deleteProfileOverlay', closeDeleteModal],
+  ['pkRemoveOverlay', _escHide('pkRemoveOverlay')],
+  ['logoutOverlay', _escHide('logoutOverlay')],
+  ['cancelPlanOverlay', _escHide('cancelPlanOverlay')],
+  ['endSessionOverlay', _escHide('endSessionOverlay')],
+  ['outsideShiftOverlay', closeOutsideShiftModal],
+  ['continueWorkingOverlay', _escClick('continueWorkingCancelBtn')],
+  ['dailyTargetReachedOverlay', _escClick('dailyTargetCancelBtn')],
+  ['checkoutOverlay', closeCheckoutModal],
+  ['iosInstallSheet', () => window.dismissIosInstall()]
+];
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') {
-    closeTpModal();
-    closeDayEditModal();
-    closeEmailModal();
-    closeWeekReport();
-    closeDeleteModal();
-    closeUpwdModal?.();
-    closeSupportModal?.();
-    closeAutoStopRecovery?.();
-    el('weekPlanOverlay')?.classList.remove('open');
-    el('endSessionOverlay')?.classList.remove('open');
-    el('logoutOverlay')?.classList.remove('open');
-    el('newPlanOverlay')?.classList.remove('open');
-    el('inTimeEditWrap')?.classList.remove('open');
-    el('outTargetEditWrap')?.classList.remove('open');
-  }
+  if (e.key !== 'Escape') return;
+  const top = _ESC_LAYERS.find(([id]) => el(id)?.classList.contains('open'));
+  if (top) top[1]();
 });
 // ── Quick Start shortcut recorder (Settings Advanced) ────────────────────
 let _qsRecording = false;
@@ -16373,12 +16381,6 @@ function _ctInit() {
   });
   ov.addEventListener('click', e => {
     if (!e.target.closest('#ctApps, #ctPayUpi')) _ctCloseApps();
-  });
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && ov.classList.contains('open')) {
-      if (!el('ctApps').hasAttribute('hidden')) _ctCloseApps();
-      else closeSupportModal();
-    }
   });
 }
 

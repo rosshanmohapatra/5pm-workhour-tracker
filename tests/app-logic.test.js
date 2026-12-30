@@ -3931,3 +3931,15 @@ test('Onboarding: the name field placeholder uses the app colour, not the browse
   const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
   assert.match(html, /\.ob2-name::placeholder \{\s*color: var\(--muted-fg\);/);
 });
+
+test('Escape: every dialog in the page is in the one list that closes them', () => {
+  const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
+  const from = SRC.indexOf('const _ESC_LAYERS = [');
+  const list = SRC.slice(from, SRC.indexOf('\n];', from));
+  const pages = ['mfaOverlay', 'devModalOverlay']; // opened as Settings pages, never as dialogs
+  const ids = [...html.matchAll(/<div\s[^>]*>/g)]
+    .filter(([tag]) => /class="(overlay|email-modal-overlay)[ "]/.test(tag))
+    .map(([tag]) => tag.match(/\sid="(\w+)"/)[1]);
+  assert.ok(ids.length > 20, 'found the dialogs');
+  for (const id of ids.filter(i => !pages.includes(i))) assert.ok(list.includes(`'${id}'`), `${id} ignores Escape`);
+});

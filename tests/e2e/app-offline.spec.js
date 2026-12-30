@@ -332,10 +332,9 @@ test('Password dialogs ask for 8 characters and keep their text clear of the con
   await page.evaluate(() => openCreatePwdModal());
   await expect(page.locator('#createPwdInput')).toHaveAttribute('placeholder', /min\. 8 /);
   await expect.poll(() => gap('#createPwdViewForm .dialog-desc', '#createPwdInput')).toBeGreaterThan(8);
-  await page.evaluate(() => {
-    closeCreatePwdModal();
-    openUpwdModal();
-  });
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#createPwdOverlay')).not.toHaveClass(/open/);
+  await page.evaluate(() => openUpwdModal());
   await expect.poll(() => gap('#upwdViewSend .dialog-desc', '#upwdSendLinkBtn')).toBeGreaterThan(8);
   await page.setViewportSize(PHONES[1]);
   const [lines, over] = await page.locator('#upwdSendLinkBtn').evaluate(b => {
@@ -346,6 +345,73 @@ test('Password dialogs ask for 8 characters and keep their text clear of the con
   });
   expect(lines, 'Send Reset Link on one line').toBe(1);
   expect(over).toBeLessThanOrEqual(0);
+  expect(errors).toEqual([]);
+});
+
+test('Escape closes every dialog, and only the one on top', async ({ page }) => {
+  const errors = await openApp(page);
+  const openIds = () =>
+    page.evaluate(() => _ESC_LAYERS.map(([id]) => id).filter(id => document.getElementById(id).matches('.open')));
+  // Opened the way the app opens them (Remove Passkey needs a real passkey, so by its class).
+  const dialogs = {
+    createPwdOverlay: () => openCreatePwdModal(),
+    upwdOverlay: () => openUpwdModal(),
+    autoStopRecoveryOverlay: () => openAutoStopRecovery(),
+    dayEditOverlay: () => openDayEditModal(todayKey()),
+    weekReportOverlay: () => openWeekReport(0),
+    weekPlanOverlay: () => openWeekPlanModal(),
+    salaryOverlay: () => openSalaryCycle(),
+    supportOverlay: () => openSupportModal(),
+    bugOverlay: () => openBugReport(),
+    whatsNewOverlay: () => openWhatsNew(),
+    deleteProfileOverlay: () => openDeleteModal(),
+    pkRemoveOverlay: () => document.getElementById('pkRemoveOverlay').classList.add('open'),
+    logoutOverlay: () => openLogoutModal(),
+    outsideShiftOverlay: () => showOutsideShiftModal(new Date()),
+    continueWorkingOverlay: () => openContinueWorkingModal(new Date(), 3 * 3600),
+    checkoutOverlay: () => showCheckoutModal('09:00 AM', new Date(), 9 * 3600),
+    iosInstallSheet: () => openIosInstall()
+  };
+  for (const [id, open] of Object.entries(dialogs)) {
+    await page.evaluate(open);
+    await expect.poll(openIds, id).toEqual([id]);
+    await page.keyboard.press('Escape');
+    await expect.poll(openIds, `${id} after Escape`).toEqual([]);
+  }
+  // Nothing was started, ended or saved by closing them.
+  expect(await state(page)).toBe('start');
+  expect(await page.evaluate(() => dayLog(todayKey()))).toBeFalsy();
+
+  // The time picker over Update Entry: one press closes the picker, the entry keeps its edits.
+  await page.evaluate(() => {
+    openDayEditModal(todayKey());
+    document.getElementById('deStart').value = '09:10 AM';
+    openTpModal('deStart', new MouseEvent('click'), 'Started');
+  });
+  expect(await openIds()).toEqual(['tpModal', 'dayEditOverlay']);
+  await page.keyboard.press('Escape');
+  expect(await openIds()).toEqual(['dayEditOverlay']);
+  await expect(page.locator('#deStart')).toHaveValue('09:10 AM');
+  await page.keyboard.press('Escape');
+  expect(await openIds()).toEqual([]);
+
+  // Contribute's list of UPI apps: the list first, then the dialog.
+  await page.evaluate(() => {
+    openSupportModal();
+    document.getElementById('ctApps').removeAttribute('hidden');
+  });
+  await page.keyboard.press('Escape');
+  expect(await openIds()).toEqual(['supportOverlay']);
+  await page.keyboard.press('Escape');
+  expect(await openIds()).toEqual([]);
+
+  // Done for the Day while the timer runs: Escape is "Keep working".
+  await page.locator('#calcBtn').click();
+  await expect.poll(() => state(page)).toMatch(/running|done/);
+  await page.evaluate(() => _openDayDone(9 * 3600));
+  await page.keyboard.press('Escape');
+  expect(await openIds()).toEqual([]);
+  expect(await state(page)).toMatch(/running|done/);
   expect(errors).toEqual([]);
 });
 

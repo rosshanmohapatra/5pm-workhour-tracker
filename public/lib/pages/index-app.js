@@ -3410,6 +3410,7 @@ function _rcSetLead(c, live) {
   box.classList.toggle('over', !!c.chipOver);
   box.classList.toggle('complete', headOut);
   if (c.chipHms) _cdSet(c.chipHms);
+  else if (!_cdWheels) _cdSet('00:00:00'); // opened in that minute: the hidden digits still hold the line's height
   const sr = c.chipHms ? `${c.chipHms} ${c.chipOver ? 'over your target' : 'left'}` : 'Time to head out';
   box.setAttribute('aria-label', sr);
   const cap = c.chipOver ? (live || '') + 'over your target' : '';
@@ -14955,13 +14956,16 @@ document.addEventListener('keydown', function _qsShortcutHandler(e) {
 // ── tc-r7m2 activate/deactivate (autofill shield) ──────────────────────────
 // Safari autofill scanner only attaches to rendered, interactive inputs.
 // We keep the real input display:none at rest; only swap it in on explicit tap.
-let _tcLabel = 'Enter Login Time';
+var _tcLabel = 'Enter Login Time',
+  _tcNarrow = window.matchMedia('(max-width: 409px)');
+_tcNarrow.addEventListener('change', () => _tcSetLabel(_tcLabel));
 function _tcSetLabel(label) {
   _tcLabel = label;
   // The field beside Start / End: "Enter Login Time", or "Update Login
   // Time" once a session is running or paused.
+  // Phones under 410px have no room for the long one beside Pause.
   const free = el('tpFreeInput');
-  if (free) free.placeholder = label;
+  if (free) free.placeholder = _tcNarrow.matches ? label.replace('Login ', '') : label;
   const ph = el('tc-r7m2-ph');
   if (ph && !ph.classList.contains('tc-ph-has-val')) ph.textContent = label;
 }
@@ -15316,8 +15320,17 @@ function _simBuildRow({ icon, name, status, badge, action, onAction, menu }) {
       e.stopPropagation();
       const open = !wrap.classList.contains('open');
       _simCloseMenus();
+      wrap.classList.remove('up');
       wrap.classList.toggle('open', open);
       kebab.setAttribute('aria-expanded', String(open));
+      if (!open) return;
+      // The card clips what leaves it, so the last row's menu opens upwards.
+      const card = row.parentElement.getBoundingClientRect(),
+        m = box.getBoundingClientRect(),
+        k = kebab.getBoundingClientRect();
+      const noRoomBelow = m.bottom > Math.min(card.bottom, window.innerHeight),
+        roomAbove = k.top - 4 - m.height >= Math.max(card.top, 0);
+      wrap.classList.toggle('up', noRoomBelow && roomAbove);
     });
     row.appendChild(wrap);
   } else if (action) {

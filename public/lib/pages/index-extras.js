@@ -16,6 +16,10 @@
 function openIosInstall() {
   var overlay = document.getElementById('iosInstallOverlay');
   var sheet = document.getElementById('iosInstallSheet');
+  // The sheet comes after index-app.js in the page, so the theme set at launch missed its logo.
+  document.getElementById('installPromptLogo').src = document.documentElement.classList.contains('dark')
+    ? '/icons/brand-dark.svg'
+    : '/icons/brand-light.svg';
   overlay.style.display = 'block';
   sheet.style.display = 'block';
   // Next frame, so the slide-up transition runs from the closed position

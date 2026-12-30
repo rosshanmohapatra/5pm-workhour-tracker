@@ -260,3 +260,284 @@ test('Update Entry: 3:20 PM to "12:20" saves 9h, not 21h (1.2.37)', async ({ pag
   expect(log.checkoutDisplay).toMatch(/12:20 AM/);
   expect(errors).toEqual([]);
 });
+
+// ── Layout faults found while drawing every screen (2026-12-30) ──
+// A session that began `minsAgo` minutes ago, in place before the app opens.
+async function openRunning(page, minsAgo, size) {
+  const errors = await openApp(page, size);
+  await page.evaluate(m => {
+    const login = new Date(Date.now() - (m === 'target' ? effSecs() * 1000 + 3000 : m * 60000));
+    const session = { loginISO: login.toISOString(), accSecs: 0, sessionDate: todayKey(), autoStopped: false };
+    localStorage.setItem('wh_session', JSON.stringify({ ...session, sessionTag: 'realtime' }));
+    localStorage.setItem('wh_run_here', todayKey());
+  }, minsAgo);
+  await page.reload();
+  await expect.poll(() => state(page)).toMatch(/running|done/);
+  return errors;
+}
+const PHONES = [
+  { width: 390, height: 844 },
+  { width: 320, height: 568 }
+];
+
+test('Sign-In Methods: every menu item can be reached, and a long account never runs under its badge', async ({
+  page
+}) => {
+  const errors = await openApp(page);
+  await page.evaluate(() => {
+    switchTab('settings');
+    document.getElementById('setTabSecurity').click();
+    _simRun++; // drop the list still waiting for the network
+    const menu = [
+      { label: 'First', icon: 'file', onClick() {} },
+      { label: 'Second', icon: 'power', danger: true, onClick() {} }
+    ];
+    const row = (name, status, badge) => _simBuildRow({ icon: '', name, status, badge, menu });
+    const rows = [row('Google', 'someone.with.a.long.address@example.invalid', 'Connected')];
+    rows.push(row('Passkeys', '2 passkeys'), row('Authenticator', 'Added Nov 2', 'On'));
+    document.getElementById('simList').replaceChildren(...rows);
+  });
+  for (const size of [{ width: 1280, height: 900 }, ...PHONES]) {
+    await page.setViewportSize(size);
+    for (const name of ['Google', 'Authenticator']) {
+      await page.getByRole('button', { name: `${name} options` }).click();
+      const hits = await page.locator('.sim-more.open .sim-mi').evaluateAll(items =>
+        items.map(i => {
+          const r = i.getBoundingClientRect();
+          return i.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+        })
+      );
+      expect(hits, `${name} at ${size.width}`).toEqual([true, true]);
+      await page.keyboard.press('Escape');
+    }
+    const gap = await page.evaluate(() => {
+      const row = document.querySelector('#simList .sim-row');
+      const box = q => row.querySelector(q).getBoundingClientRect();
+      return box('.sim-badge').left - box('.sim-status').right;
+    });
+    expect(gap, `email and badge at ${size.width}`).toBeGreaterThanOrEqual(0);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('Password dialogs ask for 8 characters and keep their text clear of the controls', async ({ page }) => {
+  const errors = await openApp(page, PHONES[0]);
+  const gap = (above, below) =>
+    page.evaluate(
+      ([a, b]) =>
+        document.querySelector(b).getBoundingClientRect().top -
+        document.querySelector(a).getBoundingClientRect().bottom,
+      [above, below]
+    );
+  await page.evaluate(() => openCreatePwdModal());
+  await expect(page.locator('#createPwdInput')).toHaveAttribute('placeholder', /min\. 8 /);
+  await expect.poll(() => gap('#createPwdViewForm .dialog-desc', '#createPwdInput')).toBeGreaterThan(8);
+  await page.evaluate(() => {
+    closeCreatePwdModal();
+    openUpwdModal();
+  });
+  await expect.poll(() => gap('#upwdViewSend .dialog-desc', '#upwdSendLinkBtn')).toBeGreaterThan(8);
+  await page.setViewportSize(PHONES[1]);
+  const [lines, over] = await page.locator('#upwdSendLinkBtn').evaluate(b => {
+    const text = document.createRange();
+    text.selectNodeContents(b);
+    const row = b.parentElement;
+    return [text.getClientRects().length, row.scrollWidth - row.clientWidth];
+  });
+  expect(lines, 'Send Reset Link on one line').toBe(1);
+  expect(over).toBeLessThanOrEqual(0);
+  expect(errors).toEqual([]);
+});
+
+test('Contribute: the logo and "scan to pay" leave when the QR code could not load', async ({ page }) => {
+  await openApp(page);
+  await page.evaluate(() => openSupportModal());
+  await page.getByRole('button', { name: 'Donate' }).click();
+  await expect(page.locator('.ct-qr-err')).toBeVisible();
+  await expect(page.locator('.ct-qr-logo')).toBeHidden();
+  await expect(page.locator('.ct-pay-line')).toBeHidden();
+});
+
+test('A tip never fades the start button it points at', async ({ page }) => {
+  await openApp(page);
+  for (const dark of [false, true]) {
+    const [rest, tipped] = await page.evaluate(d => {
+      document.documentElement.classList.toggle('dark', d);
+      const b = document.getElementById('calcBtn');
+      b.style.transition = 'none';
+      const look = () => getComputedStyle(b).backgroundColor + ' ' + getComputedStyle(b).color;
+      const before = look();
+      b.classList.add('tip-target');
+      const after = look();
+      b.classList.remove('tip-target');
+      return [before, after];
+    }, dark);
+    expect(tipped, dark ? 'dark' : 'light').toBe(rest);
+  }
+});
+
+test('Tour while running: no "start your day" step, and Your Activity stays on today', async ({ page }) => {
+  const errors = await openRunning(page, 120);
+  await page.evaluate(() => {
+    switchTab('settings');
+    document.getElementById('setTabAbout').click();
+    document.getElementById('tourBtn').click();
+  });
+  const pop = page.locator('.driver-popover');
+  await expect(pop).toContainText('Know When to Leave');
+  // The page moves by 18px while the first highlight is still on its way: the cut-out catches up.
+  await page.evaluate(() => window.scrollBy(0, 18));
+  const cutOutOff = () =>
+    page.evaluate(() => {
+      const hole = document.querySelector('.driver-overlay path').getAttribute('d').split('M')[2];
+      const top = document.querySelector('.driver-active-element').getBoundingClientRect().top;
+      return Math.abs(parseFloat(hole.split(/[ ,]/)[1]) - (top - 6)); // 6 = the tour's padding
+    });
+  await expect.poll(cutOutOff).toBeLessThan(1);
+  for (let i = 0; i < 6 && !(await pop.innerText()).includes('Track Your Week'); i++) {
+    await expect(pop).not.toContainText('when you begin work');
+    await page.locator('.driver-popover-next-btn').click();
+    await page.waitForTimeout(900); // the tour scrolls, then moves
+  }
+  await expect(pop).toContainText('Track Your Week');
+  const shown = await page.evaluate(() => {
+    const list = document.getElementById('wkRows').getBoundingClientRect();
+    const row = document.querySelector('#wkRows .wk-row.today').getBoundingClientRect();
+    return row.top >= list.top - 1 && row.bottom <= list.bottom + 1;
+  });
+  expect(shown).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('Phones: the start time field shows its label and a typed time in full', async ({ page }) => {
+  await openRunning(page, 120, PHONES[0]);
+  const field = page.locator('#tpFreeInput');
+  const spare = () =>
+    field.evaluate(i => {
+      const c = getComputedStyle(i);
+      const pen = document.createElement('canvas').getContext('2d');
+      // A real phone types at 16px (touch only, so not in this browser).
+      pen.font = `${c.fontWeight} ${i.value ? '16px' : getComputedStyle(i, '::placeholder').fontSize} ${c.fontFamily}`;
+      const room = i.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight);
+      return room - pen.measureText(i.value || i.placeholder).width;
+    });
+  for (const size of [...PHONES, { width: 360, height: 740 }, { width: 412, height: 915 }]) {
+    await page.setViewportSize(size);
+    await field.fill('');
+    await expect(field).toHaveAttribute('placeholder', size.width < 410 ? 'Update Time' : 'Update Login Time');
+    expect.soft(await spare(), `${size.width}px, label`).toBeGreaterThanOrEqual(0);
+    await field.fill('1045');
+    expect.soft(await spare(), `${size.width}px, typed time`).toBeGreaterThanOrEqual(0);
+    const over = await page.evaluate(() => {
+      const row = document.querySelector('.shift-combo');
+      return row.scrollWidth - row.clientWidth;
+    });
+    expect(over, `${size.width}px, whole field`).toBeLessThanOrEqual(0);
+  }
+});
+
+test('"Time to head out" keeps its own line when 5pm opens in that minute', async ({ page }) => {
+  await openRunning(page, 'target', PHONES[0]);
+  await expect(page.locator('.cd-done')).toBeVisible();
+  const overlap = await page.evaluate(
+    () =>
+      document.querySelector('.cd-done').getBoundingClientRect().bottom -
+      document.querySelector('.rc-numbers').getBoundingClientRect().top
+  );
+  expect(overlap).toBeLessThanOrEqual(0);
+});
+
+test('Update Entry: buttons, tabs and the home bar each keep their space', async ({ page }) => {
+  await openApp(page);
+  for (const size of [{ width: 1280, height: 900 }, ...PHONES]) {
+    await page.setViewportSize(size);
+    await page.evaluate(() => {
+      const d = new Date();
+      d.setDate(d.getDate() - 1);
+      openDayEditModal(dateKey(d));
+    });
+    const gap = await page.evaluate(() => {
+      const foot = document.querySelector('#deMainPage .de-foot');
+      const btn = [...foot.querySelectorAll('button')].find(b => b.offsetWidth);
+      return btn.getBoundingClientRect().top - foot.getBoundingClientRect().top;
+    });
+    expect(gap, `${size.width}px`).toBeGreaterThan(8);
+    const tabs = await page.evaluate(
+      () =>
+        document.getElementById('deTabs').getBoundingClientRect().top -
+        document.getElementById('dayEditDesc').getBoundingClientRect().bottom
+    );
+    expect(tabs, `${size.width}px, subtitle to tabs`).toBeGreaterThan(8);
+    await page.keyboard.press('Escape');
+  }
+  // No browser here has a home bar, so ask which rule sets the footer's bottom padding.
+  const wins = await page.evaluate(() => {
+    const foot = document.querySelector('#deMainPage .de-foot');
+    const rules = [...document.styleSheets].flatMap(s => {
+      try {
+        return [...s.cssRules].flatMap(r => {
+          if (!r.media) return r;
+          return matchMedia(r.media.mediaText).matches ? [...r.cssRules] : [];
+        });
+      } catch {
+        return [];
+      }
+    });
+    const hit = rules.find(
+      r => r.selectorText && foot.matches(r.selectorText) && r.style.paddingBottom.includes('safe-area-inset-bottom')
+    );
+    return hit?.style.getPropertyPriority('padding-bottom');
+  });
+  expect(wins).toBe('important');
+});
+
+test('Add to Home Screen shows the logo for the theme in use', async ({ page }) => {
+  await openApp(page, PHONES[0]);
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(t => {
+      document.documentElement.classList.toggle('dark', t === 'dark');
+      openIosInstall();
+    }, theme);
+    await expect(page.locator('#installPromptLogo')).toHaveAttribute('src', new RegExp(`brand-${theme}\\.svg`));
+  }
+});
+
+test('Onboarding: a very long first name wraps instead of being cut off', async ({ page }) => {
+  await openApp(page);
+  for (const size of [{ width: 1280, height: 900 }, ...PHONES]) {
+    await page.setViewportSize(size);
+    const over = await page.evaluate(() => {
+      openOnboarding();
+      _ob2.name = 'Wolfeschlegelsteinhausenbergerdorffwelt';
+      _ob2Go(4, 1);
+      const h = document.querySelector('.ob2-hero h2');
+      return h.scrollWidth - h.clientWidth;
+    });
+    expect(over, `${size.width}px`).toBeLessThanOrEqual(0);
+  }
+});
+
+test('Sign-in on a small phone: the six code boxes fit the form, and the ring fits each box', async ({ page }) => {
+  await page.setViewportSize(PHONES[1]);
+  await page.route(/supabase\.co|sentry\.io/, r => r.abort());
+  await page.goto('/login.html');
+  await expect(page.locator('.step').first()).toBeVisible();
+  // The two-step screen without signing in: the page's own step links use data-go.
+  await page.evaluate(() => {
+    const b = document.createElement('button');
+    b.dataset.go = 'twostep';
+    document.querySelector('.step').append(b);
+    b.click();
+  });
+  const otp = page.locator('.otp').last();
+  await expect(otp.locator('.cell')).toHaveCount(6);
+  const off = () =>
+    otp.evaluate(o => {
+      [...o.querySelectorAll('.cell input')].pop().focus(); // the page focuses the first box as it settles
+      const last = [...o.querySelectorAll('.cell')].pop().getBoundingClientRect();
+      const ring = o.querySelector('.ring').getBoundingClientRect();
+      const form = o.parentElement.getBoundingClientRect();
+      return Math.max(last.right - form.right, Math.abs(ring.left - last.left), Math.abs(ring.width - last.width));
+    });
+  await expect.poll(off).toBeLessThan(1);
+});

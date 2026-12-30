@@ -27,8 +27,10 @@
   const startLabel = () => el('calcBtn')?.textContent.trim() || 'Start';
 
   const STEPS = [
+    // Only while there's a day to start: with the timer running this button says Pause or End.
     {
       el: '#calcBtn',
+      when: () => el('calcBtn')?.dataset.state === 'start',
       title: 'Start Your Day',
       text: v => `${v} ${startLabel()} when you begin work. 5pm keeps time from there.`
     },
@@ -50,8 +52,9 @@
       title: 'Set the Day',
       text: () => 'Half day or on leave? Change it here so your targets stay right.'
     },
+    // Today's row. The list starts five weeks back, so its first row is an old one.
     {
-      el: '#wkRows > :first-child',
+      el: '#wkRows .wk-row.today',
       title: 'Track Your Week',
       text: v => `Your week fills in as you work. ${v} a day to fix its times or raise a dispute.`
     }
@@ -114,9 +117,15 @@
     });
   async function bringIntoView(node) {
     if (!node) return;
+    // A day in Your Activity: the list goes to that day, then only the page moves,
+    // so the list doesn't drift to earlier weeks.
+    const day = node.closest('#wkRows') && node.dataset.dayKey;
+    if (day) _wfToTop(day, false);
     const r = node.getBoundingClientRect();
     if (r.top >= 0 && r.bottom <= window.innerHeight) return; // already on screen
-    node.scrollIntoView({ block: 'center', behavior: reduce.matches ? 'auto' : 'smooth' });
+    const behavior = reduce.matches ? 'auto' : 'smooth';
+    if (day) window.scrollBy({ top: r.top + r.height / 2 - window.innerHeight / 2, behavior });
+    else node.scrollIntoView({ block: 'center', behavior });
     if (!reduce.matches) await settle();
   }
 
@@ -214,7 +223,7 @@
       _applyDevDateOverride();
     };
 
-    const steps = STEPS.filter(s => !(s.onlyWithout && shown(s.onlyWithout)))
+    const steps = STEPS.filter(s => !(s.onlyWithout && shown(s.onlyWithout)) && (!s.when || s.when()))
       .map(s => ({ node: shown(s.el), s }))
       .filter(x => x.node)
       .map(({ node, s }) => ({ element: node, popover: { title: s.title, description: s.text(verb) } }));
@@ -263,6 +272,7 @@
       disableActiveInteraction: true,
       onHighlighted: () => {
         moving = false;
+        follow(); // the page may have moved while the highlight was on its way
       },
       onNextClick: () => {
         const i = tour.getActiveIndex();
@@ -305,6 +315,7 @@
     }
     lockScroll(true);
     window.addEventListener('scroll', follow, { passive: true });
+    moving = true;
     await bringIntoView(steps[0].element);
     tour.drive();
   }

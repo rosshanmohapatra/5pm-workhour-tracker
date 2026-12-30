@@ -3926,3 +3926,8 @@ test('Server files that load an ES-module-only package are .mjs', () => {
   }
   assert.deepEqual(wrong, []);
 });
+
+test('Onboarding: the name field placeholder uses the app colour, not the browser grey', () => {
+  const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
+  assert.match(html, /\.ob2-name::placeholder \{\s*color: var\(--muted-fg\);/);
+});

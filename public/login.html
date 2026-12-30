@@ -211,7 +211,8 @@
       .otp .ring { position: absolute; top: 0; left: 0; width: 42px; height: 48px; z-index: 2; border: 1px solid var(--foreground); border-radius: var(--radius-control); pointer-events: none; opacity: 0; transition: transform var(--duration-smooth) var(--ease-standard), opacity var(--duration-fast), border-color var(--duration-fast); }
       .otp:focus-within .ring { opacity: 1; }
       .otp[data-invalid="true"] .ring { border-color: var(--danger); }
-      @container login (max-width: 360px) { .otp { gap: 6px; } .otp .cell, .otp .ring { height: 44px; } }
+      /* Small phones: the six boxes share the form's width (42px each at most); the ring matches them. */
+      @container login (max-width: 360px) { .otp { gap: 6px; width: 100%; min-width: 0; max-width: 282px; } .otp .cell { flex: 1 1 0; min-width: 0; height: 44px; } .otp .ring { width: calc((100% - 30px) / 6); height: 44px; } }
 
       /* Alert (uiarc): neutral surface, the tone lives in the icon only. Presence = height + fade; text rises in with a little blur. */
       .alslot { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--duration-smooth) var(--ease-standard), opacity var(--duration-standard) var(--ease-enter); }

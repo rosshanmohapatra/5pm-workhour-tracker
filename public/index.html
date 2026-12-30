@@ -3149,6 +3149,36 @@
       .dark .shift-combo .tp-ap button[aria-pressed="true"] {
         background: var(--border-strong);
       }
+      /* Phones: once a time is typed, the clock button makes room for AM/PM, so all of
+       "08:45" shows. It's back when the field is empty. */
+      @media (max-width: 640px) {
+        .shift-combo:has(#tpAp:not([hidden])) .tp-seg-clock {
+          display: none;
+        }
+        /* The field types at 16px on phones; its label is smaller so all of it shows. */
+        #tpFreeInput::placeholder {
+          font-size: 13px;
+        }
+      }
+      /* The smallest phones: a tighter row, so the field's label and a typed time both fit. */
+      @media (max-width: 359px) {
+        #todayLoginSection:not([data-mode="start"]) .shift-combo {
+          gap: 4px;
+        }
+        #todayLoginSection:not([data-mode="start"]) .tp-seg-clock {
+          width: 32px;
+          margin-left: 0;
+        }
+        #todayLoginSection:not([data-mode="start"]) .tp-ap button {
+          padding: 0 6px;
+        }
+        #todayLoginSection:not([data-mode="start"]) .shift-combo-btn {
+          padding: 0 12px;
+        }
+        #todayLoginSection:not([data-mode="start"]) .shift-combo-btn svg {
+          display: none;
+        }
+      }
       #todayLoginSection[data-mode="start"] #calcBtnWrap {
         flex: 1;
       }
@@ -8545,6 +8575,11 @@
       .sim-more.open .sim-menu {
         display: block;
       }
+      /* The card clips its rows: a menu with no room under its row opens upwards. */
+      .sim-more.up .sim-menu {
+        top: auto;
+        bottom: calc(100% + 4px);
+      }
       .sim-menu hr {
         border: none;
         border-top: 1px solid var(--border);
@@ -8609,6 +8644,12 @@
       .sim-status.muted {
         color: var(--muted-fg);
         font-weight: 400;
+      }
+      /* Beside a badge, a long account name ends in "…" instead of running under it. */
+      .sim-row:has(.sim-badge) .sim-status {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       /* A row that opens its own page: the whole row is the link. */
       .sim-row.link {
@@ -9814,6 +9855,11 @@
         transform: translate(-50%, -50%);
         border-radius: 22%;
         box-shadow: 0 0 0 4px #fff;
+      }
+      /* No code: no logo on top of the message, and nothing to scan. */
+      .ct-qr:has(.ct-qr-err) .ct-qr-logo,
+      .ct-qr:has(.ct-qr-err) ~ .ct-pay-line {
+        display: none;
       }
       .ct-qr-err {
         font-size: 13px;
@@ -11663,7 +11709,7 @@
       }
       /* Same tabs as Settings (sliding underline); the dialog's side padding. */
       body.shell-new .de-tabs {
-        margin: 0 14px 4px;
+        margin: 12px 14px 4px;
       }
       /* Dispute reasons: one chip at a time, or a reason of your own. */
       .de-chips {
@@ -14805,6 +14851,7 @@
         letter-spacing: -0.02em;
         line-height: 1.25;
         margin: 16px 0 0;
+        overflow-wrap: anywhere; /* a very long first name wraps instead of being cut off */
       }
       .ob2-hero p {
         font-size: 14px;
@@ -14906,6 +14953,10 @@
         border: 1px solid var(--border);
         color: var(--foreground);
         outline: none;
+      }
+      .ob2-name::placeholder {
+        color: var(--muted-fg);
+        opacity: 0.7;
       }
       .ob2-name:focus {
         border-color: var(--border-strong);
@@ -16185,7 +16236,8 @@
       .dialog-foot-row {
         padding: 0 14px 14px !important;
       }
-      #weekPlanOverlay .dialog-foot-row {
+      #weekPlanOverlay .dialog-foot-row,
+      #deMainPage .de-foot {
         padding-top: 14px !important;
       }
       .email-modal {
@@ -16475,8 +16527,12 @@
         bottom: -6px;
         transform: rotate(225deg);
       }
-      .tip-target {
+      .tip-target:not(.shift-combo-btn) {
         background: var(--muted) !important;
+      }
+      /* Quick Start keeps its own fill (its label only reads on it) and shows its hover look. */
+      .shift-combo-btn.tip-target {
+        filter: brightness(0.88);
       }
       @media (prefers-reduced-motion: reduce) {
         .fivepm-inline-tip {
@@ -17976,7 +18032,8 @@
           transition: none !important;
         }
         body:not(.rail-on) #deMainPage .de-foot {
-          padding-bottom: calc(14px + env(safe-area-inset-bottom));
+          /* !important: the one rule for every modal sets the bottom padding that way too. */
+          padding-bottom: calc(14px + env(safe-area-inset-bottom)) !important;
         }
         body:not(.rail-on) .de-trash {
           top: 14px;
@@ -21857,14 +21914,21 @@
               </svg>
             </button>
           </div>
-          <div style="padding: 0 14px 14px; display: flex; gap: 8px">
+          <div style="padding: 14px; display: flex; gap: 8px">
             <button class="btn-secondary" style="flex: 1; justify-content: center" data-on-click="h3fd8d2a73b">
               Cancel
             </button>
             <button
               id="upwdSendLinkBtn"
               class="ob-btn-primary"
-              style="flex: 1; height: 36px; font-size: 13px; border-radius: 8px"
+              style="
+                flex: 1;
+                min-width: max-content;
+                white-space: nowrap;
+                height: 36px;
+                font-size: 13px;
+                border-radius: 8px;
+              "
               data-on-click="h52d1f344ac"
             >
               Send Reset Link
@@ -21903,7 +21967,7 @@
               </svg>
             </button>
           </div>
-          <div style="padding: 0 14px 14px">
+          <div style="padding: 14px">
             <button
               class="ob-btn-primary"
               style="height: 40px; font-size: 13px; width: 100%; border-radius: 8px"
@@ -21946,12 +22010,12 @@
               </svg>
             </button>
           </div>
-          <div style="padding: 0 14px 14px; display: flex; flex-direction: column; gap: 10px">
+          <div style="padding: 14px; display: flex; flex-direction: column; gap: 10px">
             <input
               type="password"
               id="createPwdInput"
               class="field-input"
-              placeholder="New password (min. 6 chars)"
+              placeholder="New password (min. 8 chars)"
               autocomplete="new-password"
               style="font-size: 13px"
             />
@@ -22009,7 +22073,7 @@
               </svg>
             </button>
           </div>
-          <div style="padding: 0 14px 14px">
+          <div style="padding: 14px">
             <button
               class="ob-btn-primary"
               style="height: 40px; font-size: 13px; width: 100%; border-radius: 8px"

@@ -3160,8 +3160,8 @@
           font-size: 13px;
         }
       }
-      /* The smallest phones: a tighter row, so the field's label and a typed time both fit. */
-      @media (max-width: 359px) {
+      /* Phones under 390px: a tighter row, so the field's label and a typed time both fit. */
+      @media (max-width: 389px) {
         #todayLoginSection:not([data-mode="start"]) .shift-combo {
           gap: 4px;
         }
@@ -3177,6 +3177,24 @@
         }
         #todayLoginSection:not([data-mode="start"]) .shift-combo-btn svg {
           display: none;
+        }
+      }
+      @media (max-width: 359px) {
+        #todayLoginSection:not([data-mode="start"]) .shift-combo {
+          padding: 4px;
+        }
+        #todayLoginSection:not([data-mode="start"]) .tp-seg-clock,
+        #todayLoginSection:not([data-mode="start"]) .split-chevron-btn {
+          width: 28px;
+        }
+        #todayLoginSection:not([data-mode="start"]) .tp-free-input {
+          padding: 0 2px;
+        }
+        #todayLoginSection:not([data-mode="start"]) .tp-ap button {
+          padding: 0 4px;
+        }
+        #todayLoginSection:not([data-mode="start"]) .shift-combo-btn {
+          padding: 0 10px;
         }
       }
       #todayLoginSection[data-mode="start"] #calcBtnWrap {
@@ -14045,6 +14063,7 @@
         .wk-edit-icon-btn,
         .rc-io-cancel-btn,
         .elt-clear-btn,
+        .split-btn-wrap .shift-combo-btn,
         .split-chevron-btn {
           min-width: 40px;
           min-height: 40px;
@@ -17471,6 +17490,10 @@
       }
       .wf-feed::-webkit-scrollbar {
         display: none;
+      }
+      /* A week keeps its height: the tour clips the week around today's row, which let it shrink to nothing. */
+      .wf-week {
+        flex: none;
       }
       /* Week break (#62): not sticky (the calendar button names the week); the date range and a hairline. */
       /* Week title centred between two hairlines, so it's clear where one week ends. */

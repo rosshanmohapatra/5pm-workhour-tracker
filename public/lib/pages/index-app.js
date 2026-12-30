@@ -14965,13 +14965,13 @@ document.addEventListener('keydown', function _qsShortcutHandler(e) {
 // Safari autofill scanner only attaches to rendered, interactive inputs.
 // We keep the real input display:none at rest; only swap it in on explicit tap.
 var _tcLabel = 'Enter Login Time',
-  _tcNarrow = window.matchMedia('(max-width: 409px)');
+  _tcNarrow = window.matchMedia('(max-width: 419px)');
 _tcNarrow.addEventListener('change', () => _tcSetLabel(_tcLabel));
 function _tcSetLabel(label) {
   _tcLabel = label;
   // The field beside Start / End: "Enter Login Time", or "Update Login
   // Time" once a session is running or paused.
-  // Phones under 410px have no room for the long one beside Pause.
+  // Phones under 420px have no room for the long one beside Pause.
   const free = el('tpFreeInput');
   if (free) free.placeholder = _tcNarrow.matches ? label.replace('Login ', '') : label;
   const ph = el('tc-r7m2-ph');

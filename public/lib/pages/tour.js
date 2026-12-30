@@ -226,7 +226,13 @@
     const steps = STEPS.filter(s => !(s.onlyWithout && shown(s.onlyWithout)) && (!s.when || s.when()))
       .map(s => ({ node: shown(s.el), s }))
       .filter(x => x.node)
-      .map(({ node, s }) => ({ element: node, popover: { title: s.title, description: s.text(verb) } }));
+      .map(({ node, s }) => ({
+        // Your Activity redraws its rows when synced hours arrive, so each step finds its control again.
+        get element() {
+          return node.isConnected ? node : (node = shown(s.el) || node);
+        },
+        popover: { title: s.title, description: s.text(verb) }
+      }));
     if (preview && steps[0]) {
       steps[0].popover.description = `Here's how ${when} will look. ` + steps[0].popover.description;
     }
@@ -249,7 +255,12 @@
       tour.moveTo(to);
     };
     const follow = () => {
-      if (!moving) requestAnimationFrame(() => !moving && tour?.isActive() && tour.refresh());
+      if (moving) return;
+      requestAnimationFrame(() => {
+        if (moving || !tour?.isActive()) return;
+        if (tour.getActiveElement()?.isConnected) tour.refresh();
+        else go(tour.getActiveIndex()); // its row was redrawn
+      });
     };
     tour = make({
       steps,

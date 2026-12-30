@@ -453,31 +453,50 @@ test('Tour while running: no "start your day" step, and Your Activity stays on t
   await expect(pop).toContainText('Know When to Leave');
   // The page moves by 18px while the first highlight is still on its way: the cut-out catches up.
   await page.evaluate(() => window.scrollBy(0, 18));
-  const cutOutOff = () =>
-    page.evaluate(() => {
-      const hole = document.querySelector('.driver-overlay path').getAttribute('d').split('M')[2];
-      const top = document.querySelector('.driver-active-element').getBoundingClientRect().top;
+  const cutOutOff = (target = '.driver-active-element') =>
+    page.evaluate(target => {
+      const path = document.querySelector('.driver-overlay path');
+      if (!path) return Infinity; // the highlight isn't drawn yet
+      const hole = path.getAttribute('d').split('M')[2];
+      const top = document.querySelector(target).getBoundingClientRect().top;
       return Math.abs(parseFloat(hole.split(/[ ,]/)[1]) - (top - 6)); // 6 = the tour's padding
-    });
-  await expect.poll(cutOutOff).toBeLessThan(1);
+    }, target);
+  await expect.poll(() => cutOutOff()).toBeLessThan(1);
+  // Synced hours redraw the list before the tour gets to it.
+  await page.evaluate(() => renderHistory());
   for (let i = 0; i < 6 && !(await pop.innerText()).includes('Track Your Week'); i++) {
     await expect(pop).not.toContainText('when you begin work');
     await page.locator('.driver-popover-next-btn').click();
     await page.waitForTimeout(900); // the tour scrolls, then moves
   }
   await expect(pop).toContainText('Track Your Week');
-  const shown = await page.evaluate(() => {
-    const list = document.getElementById('wkRows').getBoundingClientRect();
-    const row = document.querySelector('#wkRows .wk-row.today').getBoundingClientRect();
-    return row.top >= list.top - 1 && row.bottom <= list.bottom + 1;
+  // How far today's row is from the top of the list, where the tour puts it.
+  const rowOff = () =>
+    page.evaluate(() => {
+      const list = document.getElementById('wkRows').getBoundingClientRect();
+      return Math.abs(document.querySelector('#wkRows .wk-row.today').getBoundingClientRect().top - list.top);
+    });
+  await expect.poll(rowOff).toBeLessThanOrEqual(1);
+  const today = '#wkRows .wk-row.today';
+  await expect.poll(() => cutOutOff(today)).toBeLessThan(1);
+  // Redrawn again while it's highlighted, then the page moves: the cut-out stays on today.
+  await page.evaluate(() => {
+    renderHistory();
+    window.scrollBy(0, 12);
   });
-  expect(shown).toBe(true);
+  await expect.poll(() => cutOutOff(today)).toBeLessThan(1);
+  // Highlighting today once squeezed its whole week to nothing, and the cut-out sat on other days.
+  const heights = await page.locator('#wkRows .wf-week').evaluateAll(w => w.map(x => x.offsetHeight));
+  expect(Math.min(...heights)).toBeGreaterThan(300);
   expect(errors).toEqual([]);
 });
 
 test('Phones: the start time field shows its label and a typed time in full', async ({ page }) => {
   await openRunning(page, 120, PHONES[0]);
   const field = page.locator('#tpFreeInput');
+  // The app's Inter isn't loaded in these tests. Verdana (DejaVu Sans on Linux) is wider,
+  // so what fits here fits in the app, and every computer measures the same.
+  await page.evaluate(() => document.documentElement.style.setProperty('--font', "Verdana, 'DejaVu Sans', sans-serif"));
   const spare = () =>
     field.evaluate(i => {
       const c = getComputedStyle(i);
@@ -487,10 +506,15 @@ test('Phones: the start time field shows its label and a typed time in full', as
       const room = i.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight);
       return room - pen.measureText(i.value || i.placeholder).width;
     });
-  for (const size of [...PHONES, { width: 360, height: 740 }, { width: 412, height: 915 }]) {
+  for (const size of [
+    ...PHONES,
+    { width: 360, height: 740 },
+    { width: 412, height: 915 },
+    { width: 430, height: 932 }
+  ]) {
     await page.setViewportSize(size);
     await field.fill('');
-    await expect(field).toHaveAttribute('placeholder', size.width < 410 ? 'Update Time' : 'Update Login Time');
+    await expect(field).toHaveAttribute('placeholder', size.width < 420 ? 'Update Time' : 'Update Login Time');
     expect.soft(await spare(), `${size.width}px, label`).toBeGreaterThanOrEqual(0);
     await field.fill('1045');
     expect.soft(await spare(), `${size.width}px, typed time`).toBeGreaterThanOrEqual(0);
@@ -499,6 +523,9 @@ test('Phones: the start time field shows its label and a typed time in full', as
       return row.scrollWidth - row.clientWidth;
     });
     expect(over, `${size.width}px, whole field`).toBeLessThanOrEqual(0);
+    // Pause and its arrow are one button: same top, same height.
+    const [pause, arrow] = await Promise.all(['#calcBtn', '#calcBtnChevron'].map(q => page.locator(q).boundingBox()));
+    expect([arrow.y, arrow.height], `${size.width}px, Pause and its arrow`).toEqual([pause.y, pause.height]);
   }
 });
 
